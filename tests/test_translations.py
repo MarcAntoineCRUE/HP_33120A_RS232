@@ -27,6 +27,7 @@ DYNAMIC = {
     *(f"builder.param.{p}" for p in composer.PARAM_NAMES),
     *(f"builder.choice.{c}" for c in composer.CHOICES),
     *(f"builder.preset.{k}" for k in composer.PRESETS),
+    *(f"builder.limit.{c}" for c in ("order", "amplitude_low", "amplitude_high", "peak")),
 }
 
 KEY_RE = re.compile(r'"((?:common|nav|menu|conn|serial|status|shape|modshape|preview|wave|mod|trig|arb|editor|builder|sys|term|help)'

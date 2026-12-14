@@ -28,6 +28,11 @@ def page(window, cls):
     return next(p for p in window.pages if isinstance(p, cls))
 
 
+def type_in(unit_spin_box, value):
+    """Like the user typing: UnitSpinBox.setValue() itself is silent."""
+    unit_spin_box._spin.setValue(value)
+
+
 def wait_until(predicate, timeout_ms=5000):
     timer = QElapsedTimer()
     timer.start()
@@ -46,6 +51,9 @@ def window():
     win = MainWindow(controller, MemorySettings())
     win.show()
     yield win
+    for p in win.pages:            # never block on an "unsaved changes" dialog, even after a failure
+        if hasattr(p, "_dirty"):
+            p._dirty = False
     win.close()
 
 
@@ -129,7 +137,9 @@ def test_signal_builder_compose_save_send(window, tmp_path):
     assert effect.target == ramp.uid and builder.props.block is effect
     assert builder.effects_list.count() == 1
 
-    # edit a parameter through the generated property form, then undo it
+    # edit a parameter in % through the generated property form, then undo it
+    builder.level_unit.set_value(cp.UNIT_PERCENT)
+    builder._on_level_unit(cp.UNIT_PERCENT)
     builder.select(ramp.uid)
     builder.props._editors["to_level"].setValue(40)
     assert ramp.params["to_level"] == 40
@@ -137,6 +147,33 @@ def test_signal_builder_compose_save_send(window, tmp_path):
     assert builder.comp.segments[1].params["to_level"] == 100
     builder.redo()
     assert builder.comp.segments[1].params["to_level"] == 40
+
+    # volts: output 0 V ... 5 V into High-Z, then a level typed as 3.3 V is +32 %
+    ramp = builder.comp.segments[1]
+    builder.load.set_value(cp.LOAD_HIGH_Z)
+    builder.range_mode.set_value(cp.RANGE_LEVELS)
+    builder._on_range_mode(cp.RANGE_LEVELS)
+    type_in(builder.low, 0.0)
+    type_in(builder.high, 5.0)
+    assert (builder.comp.amplitude, builder.comp.offset, builder.comp.load) == (5.0, 2.5, cp.LOAD_HIGH_Z)
+    assert builder.amplitude.value() == 5.0 and builder.offset.value() == 2.5
+    assert not builder.range_problems()
+    builder.level_unit.set_value(cp.UNIT_VOLTS)
+    builder._on_level_unit(cp.UNIT_VOLTS)
+    builder.select(ramp.uid)
+    editor_ = builder.props._editors["to_level"]
+    assert editor_.suffix() == " V" and editor_.maximum() == pytest.approx(5.0)
+    editor_.setValue(3.3)
+    assert ramp.params["to_level"] == pytest.approx(32.0)
+    assert builder.props._others["to_level"].text() == "32 %"
+    type_in(builder.high, -1.0)                             # high below low: refused
+    assert builder.range_problems() and builder.comp.amplitude == 5.0
+    type_in(builder.high, 5.0)
+    builder.load.set_value(cp.LOAD_50)                      # 0..5 V is exactly the 50 ohm limit
+    assert not builder.range_problems()
+    type_in(builder.high, 6.0)
+    assert any("6 V" in t for t in builder.range_problems())
+    type_in(builder.high, 5.0)
 
     builder.count.setValue(200)
     builder._render()
@@ -171,6 +208,65 @@ def test_signal_builder_compose_save_send(window, tmp_path):
     controller.submit(lambda d: d.arb_user_catalog(), names.extend)
     wait_until(lambda: bool(names))
     assert "BUILT" in names
+    state = []
+    controller.submit(lambda d: d.read_state(), state.append)
+    wait_until(lambda: bool(state))
+    assert (state[0].amplitude, state[0].offset) == (5.0, 2.5) and state[0].output_load == 50.0
     builder._dirty = False
     controller.disconnect_device()
     wait_until(lambda: controller.state == "disconnected")
+
+
+def test_builder_model_library(window, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from hp33120a.core import composer as cp
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)   # no modal dialog in tests
+    from hp33120a.gui.pages import BuilderPage
+
+    builder = page(window, BuilderPage)
+    builder.models_dir = tmp_path / "models"
+    builder.refresh_models()
+    assert not builder.model_load_button.isEnabled() and builder._selected_model() is None
+
+    builder.load_preset()
+    first = builder.comp.render()
+    assert builder.save_model_as("Burst: A/B") and cp.list_models(builder.models_dir) == ["Burst_ A_B"]
+    assert builder.model_combo.currentText() == "Burst_ A_B"
+
+    builder.clear()
+    builder.add_signal("ramp")
+    assert builder.save_model_as("Ramp")
+    assert [builder.model_combo.itemText(i) for i in range(builder.model_combo.count())] == ["Burst_ A_B", "Ramp"]
+    assert not builder.save_model_as("Ramp", overwrite=False)      # refuses to replace silently
+    assert not builder.save_model_as("  ..  ")                     # unusable name
+
+    assert builder.load_model("Burst_ A_B") and builder.comp.render() == pytest.approx(first)
+    builder.undo()                                                  # a loaded model is one undo step
+    assert [b.kind for b in builder.comp.segments] == ["ramp"]
+
+    builder.model_combo.setCurrentText("Ramp")
+    assert builder.delete_model(confirm=False) and cp.list_models(builder.models_dir) == ["Burst_ A_B"]
+    builder._dirty = False
+
+
+def test_decimal_comma_and_point_both_work():
+    from PySide6.QtCore import QLocale, Qt
+    from PySide6.QtTest import QTest
+    from hp33120a.gui.widgets import NumberSpinBox
+
+    for language in (QLocale.Language.French, QLocale.Language.English):
+        for typed in ("2.5", "2,5"):
+            box = NumberSpinBox()
+            box.setLocale(QLocale(language))
+            box.setDecimals(3)
+            box.setRange(-10, 10)
+            box.lineEdit().selectAll()
+            QTest.keyClicks(box, typed)
+            box.interpretText()
+            assert box.value() == 2.5, (language, typed)
+        box.lineEdit().selectAll()                                      # numeric keypad decimal key
+        QTest.keyClick(box, Qt.Key.Key_1)
+        QTest.keyClick(box, Qt.Key.Key_Period, Qt.KeyboardModifier.KeypadModifier)
+        QTest.keyClick(box, Qt.Key.Key_5)
+        box.interpretText()
+        assert box.value() == 1.5, language

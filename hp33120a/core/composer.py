@@ -9,8 +9,10 @@ A composition holds
   (``start`` ... ``end`` in % of that target).
 
 ``Composition.render`` turns it into normalized points (-1 ... +1), ready for
-``ArbWaveform`` and ``DATA VOLATILE``. Levels and amplitudes are given in % of the
-instrument's full scale (the Vpp set on the output).
+``ArbWaveform`` and ``DATA VOLATILE``. Levels and amplitudes are stored in % of the
+output range: -100 % is the low level (offset - Vpp/2), +100 % the high level (offset + Vpp/2).
+``percent_to_volts`` / ``volts_to_percent`` convert for display, ``output_problems`` checks the
+range against the instrument limits for the chosen load.
 
 To add an element: write a function, then register an ``Element`` in ``ELEMENTS`` (and
 add its ``builder.el.<kind>`` / ``builder.el.<kind>.desc`` texts and any new
@@ -24,6 +26,7 @@ import copy
 import json
 import math
 import random
+import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -65,6 +68,7 @@ class Param:
     decimals: int = 1
     suffix: str = ""
     choices: tuple[str, ...] = ()
+    unit: str = ""          # LEVEL, VPP or DELTA: the value can be shown in volts
 
     def coerce(self, value: Any) -> Any:
         """Return ``value`` converted to this parameter's type and range (default if unusable)."""
@@ -82,13 +86,24 @@ class Param:
         return int(round(number)) if self.type == "int" else number
 
 
-def _pct(name: str, default: float, minimum: float = -100.0, maximum: float = 100.0, step: float = 5.0) -> Param:
-    return Param(name, default=default, minimum=minimum, maximum=maximum, step=step, suffix=" %")
+# how a % value maps to volts (see percent_to_volts)
+LEVEL = "level"    # a point of the output range: -100 % = low level, +100 % = high level
+VPP = "vpp"        # a peak-to-peak size: 100 % = the whole range
+DELTA = "delta"    # a shift: 100 % = half the range
+
+
+def _pct(name: str, default: float, minimum: float = -100.0, maximum: float = 100.0, step: float = 5.0,
+         unit: str = "") -> Param:
+    return Param(name, default=default, minimum=minimum, maximum=maximum, step=step, suffix=" %", unit=unit)
+
+
+def _level(name: str, default: float) -> Param:
+    return _pct(name, default, unit=LEVEL)
 
 
 DURATION = Param("duration", default=1.0, minimum=MIN_DURATION, maximum=1000.0, step=0.25, decimals=3)
-AMPLITUDE = _pct("amplitude", 100.0, 0.0, 100.0)
-OFFSET = _pct("offset", 0.0)
+AMPLITUDE = _pct("amplitude", 100.0, 0.0, 100.0, unit=VPP)
+OFFSET = _level("offset", 0.0)
 SEED = Param("seed", type="int", default=1, minimum=0, maximum=99999, decimals=0)
 REGION = (_pct("start", 0.0, 0.0, 100.0), _pct("end", 100.0, 0.0, 100.0))
 
@@ -364,16 +379,16 @@ _ELEMENT_LIST = (
     _signal("sawtooth", _sig_sawtooth, _cycles(), Param("direction", "choice", "up", choices=("up", "down")),
             AMPLITUDE, OFFSET),
     _signal("trapezoid", _sig_trapezoid, _cycles(), _pct("rise", 10.0, 0.0, 100.0),
-            _pct("width", 40.0, 0.0, 100.0), _pct("fall", 10.0, 0.0, 100.0), _pct("low", 0.0), _pct("high", 100.0)),
+            _pct("width", 40.0, 0.0, 100.0), _pct("fall", 10.0, 0.0, 100.0), _level("low", 0.0), _level("high", 100.0)),
     # ---- levels and transitions
-    _signal("hold", _sig_hold, _pct("level", 0.0)),
-    _signal("ramp", _sig_ramp, _pct("from_level", -100.0), _pct("to_level", 100.0)),
-    _signal("exponential", _sig_exponential, _pct("from_level", -100.0), _pct("to_level", 100.0),
+    _signal("hold", _sig_hold, _level("level", 0.0)),
+    _signal("ramp", _sig_ramp, _level("from_level", -100.0), _level("to_level", 100.0)),
+    _signal("exponential", _sig_exponential, _level("from_level", -100.0), _level("to_level", 100.0),
             Param("curvature", default=5.0, minimum=0.1, maximum=30.0, step=0.5)),
     _signal("staircase", _sig_staircase, Param("steps", "int", 5, minimum=2, maximum=256, decimals=0),
-            _pct("from_level", -100.0), _pct("to_level", 100.0)),
+            _level("from_level", -100.0), _level("to_level", 100.0)),
     # ---- pulses and transients
-    _signal("gaussian", _sig_gaussian, _pct("base", 0.0), _pct("peak", 100.0), _pct("width", 30.0, 1.0, 100.0),
+    _signal("gaussian", _sig_gaussian, _level("base", 0.0), _level("peak", 100.0), _pct("width", 30.0, 1.0, 100.0),
             _pct("center", 50.0, 0.0, 100.0)),
     _signal("sinc", _sig_sinc, Param("lobes", default=6.0, minimum=1.0, maximum=100.0, step=1.0), AMPLITUDE, OFFSET),
     _signal("damped", _sig_damped, _cycles(8.0), Param("decay", default=5.0, minimum=0.0, maximum=50.0, step=0.5),
@@ -385,15 +400,15 @@ _ELEMENT_LIST = (
     _signal("formula", _sig_formula, Param("expression", "text", "sin(2*pi*3*t) * exp(-2*t)")),
     # ---- effects
     _effect("gain", _fx_gain, _pct("factor", 50.0, -400.0, 400.0)),
-    _effect("shift", _fx_shift, _pct("amount", 20.0, -200.0, 200.0)),
+    _effect("shift", _fx_shift, _pct("amount", 20.0, -200.0, 200.0, unit=DELTA)),
     _effect("fade", _fx_fade, Param("direction", "choice", "in", choices=("in", "out")),
             Param("curve", "choice", "linear", choices=("linear", "smooth"))),
     _effect("am", _fx_am, _cycles(4.0), _pct("depth", 80.0, 0.0, 100.0)),
     _effect("decay", _fx_decay, Param("rate", default=3.0, minimum=0.0, maximum=50.0, step=0.5)),
-    _effect("add_tone", _fx_add_tone, _cycles(20.0), _pct("level", 15.0, 0.0, 200.0),
+    _effect("add_tone", _fx_add_tone, _cycles(20.0), _pct("level", 15.0, 0.0, 200.0, unit=VPP),
             Param("phase", default=0.0, minimum=-360, maximum=360, step=15, suffix=" °")),
-    _effect("add_noise", _fx_add_noise, _pct("level", 10.0, 0.0, 200.0), SEED),
-    _effect("clip", _fx_clip, _pct("low", -50.0), _pct("high", 50.0)),
+    _effect("add_noise", _fx_add_noise, _pct("level", 10.0, 0.0, 200.0, unit=VPP), SEED),
+    _effect("clip", _fx_clip, _level("low", -50.0), _level("high", 50.0)),
     _effect("quantize", _fx_quantize, Param("levels", "int", 8, minimum=2, maximum=4096, decimals=0)),
     _effect("smooth", _fx_smooth, Param("window", "int", 15, minimum=2, maximum=2001, step=2, decimals=0)),
     _effect("invert", _fx_invert),
@@ -470,6 +485,85 @@ def evaluate_formula(code, t: float) -> float:
     return value if math.isfinite(value) else 0.0
 
 
+# --------------------------------------------------------------------------- output range
+LOAD_50 = 50.0
+LOAD_HIGH_Z = math.inf
+RANGE_LEVELS = "levels"          # output range entered as low / high level
+RANGE_AMPLITUDE = "amplitude"    # entered as amplitude (Vpp) / offset
+UNIT_VOLTS = "volts"             # block levels shown in volts
+UNIT_PERCENT = "percent"         # block levels shown in % of the range
+
+
+def levels_to_amplitude(low: float, high: float) -> tuple[float, float]:
+    """(low, high) volts -> (amplitude Vpp, offset V)."""
+    return high - low, (high + low) / 2
+
+
+def amplitude_to_levels(amplitude: float, offset: float) -> tuple[float, float]:
+    """(amplitude Vpp, offset V) -> (low, high) volts."""
+    return offset - amplitude / 2, offset + amplitude / 2
+
+
+def percent_to_volts(unit: str, percent: float, amplitude: float, offset: float) -> float:
+    """Volts meant by a parameter in % (see LEVEL, VPP, DELTA) for a given output range."""
+    if unit == LEVEL:
+        return offset + percent / 100.0 * amplitude / 2
+    if unit == VPP:
+        return percent / 100.0 * amplitude
+    if unit == DELTA:
+        return percent / 100.0 * amplitude / 2
+    raise ValueError(f"No volt unit: {unit!r}")
+
+
+def volts_to_percent(unit: str, volts: float, amplitude: float, offset: float) -> float:
+    if amplitude <= 0:
+        raise ValueError("The amplitude must be positive")
+    if unit == LEVEL:
+        return (volts - offset) / (amplitude / 2) * 100.0
+    if unit == VPP:
+        return volts / amplitude * 100.0
+    if unit == DELTA:
+        return volts / (amplitude / 2) * 100.0
+    raise ValueError(f"No volt unit: {unit!r}")
+
+
+def output_problems(amplitude: float, offset: float, load: float) -> list[tuple[str, dict]]:
+    """Why the instrument would refuse (or silently change) this output range.
+
+    Returns (code, values) pairs; codes: ``order`` (high level not above low level),
+    ``amplitude_low``, ``amplitude_high`` (Vpp outside the range for the load) and ``peak``
+    (|offset| + Vpp/2 above the maximum voltage for the load). Empty list = fine.
+    """
+    high_z = math.isinf(load)
+    vpp_min, vpp_max = Limits.AMPLITUDE_VPP_HIGHZ if high_z else Limits.AMPLITUDE_VPP_50
+    v_max = Limits.OFFSET_HIGHZ if high_z else Limits.OFFSET_50
+    eps = 1e-9
+    if amplitude <= 0:
+        return [("order", {})]
+    problems = []
+    if amplitude < vpp_min - eps:
+        problems.append(("amplitude_low", {"vpp": amplitude, "min": vpp_min}))
+    if amplitude > vpp_max + eps:
+        problems.append(("amplitude_high", {"vpp": amplitude, "max": vpp_max}))
+    peak = abs(offset) + amplitude / 2
+    if peak > v_max + eps:
+        problems.append(("peak", {"peak": peak, "max": v_max}))
+    return problems
+
+
+def _load_to_json(load: float):
+    return "highz" if math.isinf(load) else LOAD_50
+
+
+def _load_from_json(value) -> float:
+    if isinstance(value, str) and value.lower() in ("highz", "inf", "infinity"):
+        return LOAD_HIGH_Z
+    if value is None:
+        return LOAD_50
+    number = float(value)
+    return LOAD_HIGH_Z if math.isinf(number) or number >= 1e30 else LOAD_50
+
+
 # --------------------------------------------------------------------------- model
 @dataclass
 class Block:
@@ -508,6 +602,9 @@ class Composition:
     amplitude: float = 1.0
     offset: float = 0.0
     description: str = ""
+    load: float = LOAD_50                 # LOAD_50 or LOAD_HIGH_Z (sent as OUTP:LOAD)
+    range_mode: str = RANGE_LEVELS        # how the output range is entered (display only)
+    level_unit: str = UNIT_VOLTS          # how block levels are shown (display only)
     _next_uid: int = 1
 
     # ------------------------------------------------------------------ editing
@@ -664,6 +761,9 @@ class Composition:
             "frequency": self.frequency,
             "amplitude": self.amplitude,
             "offset": self.offset,
+            "load": _load_to_json(self.load),
+            "range_mode": self.range_mode,
+            "level_unit": self.level_unit,
             "points": self.points,
             "segments": [{"kind": b.kind, "params": copy.deepcopy(b.params)} for b in self.segments],
             "effects": [{"kind": b.kind, "params": copy.deepcopy(b.params), "target": index.get(b.target)}
@@ -685,7 +785,12 @@ class Composition:
                 amplitude=float(data.get("amplitude", 1.0)),
                 offset=float(data.get("offset", 0.0)),
                 description=str(data.get("description", "")),
+                load=_load_from_json(data.get("load")),
             )
+            if data.get("range_mode") in (RANGE_LEVELS, RANGE_AMPLITUDE):
+                comp.range_mode = data["range_mode"]
+            if data.get("level_unit") in (UNIT_VOLTS, UNIT_PERCENT):
+                comp.level_unit = data["level_unit"]
             for item in data.get("segments", []):
                 comp.add_segment(str(item["kind"]), params=dict(item.get("params") or {}))
             for item in data.get("effects", []):
@@ -717,6 +822,37 @@ def load_composition(path: str | Path) -> Composition:
         return Composition.from_dict(json.loads(text))
     except json.JSONDecodeError as exc:
         raise SignalFileError(f"{path.name} is not a valid signal file: {exc}") from exc
+
+
+# --------------------------------------------------------------------------- model library
+def model_name(text: str) -> str:
+    """A user-typed model name made safe to use as a file name (may be empty)."""
+    return re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", text).strip().strip(".")[:64].strip()
+
+
+def model_file(directory: str | Path, name: str) -> Path:
+    return Path(directory) / (model_name(name) + FILE_SUFFIX)
+
+
+def list_models(directory: str | Path) -> list[str]:
+    """Names of the models saved in ``directory`` (alphabetical, case-insensitive)."""
+    try:
+        names = [p.stem for p in Path(directory).glob("*" + FILE_SUFFIX) if p.is_file()]
+    except OSError:
+        return []
+    return sorted(names, key=str.casefold)
+
+
+def save_model(comp: Composition, name: str, directory: str | Path) -> Path:
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = model_file(directory, name)
+    save_composition(comp, path)
+    return path
+
+
+def delete_model(directory: str | Path, name: str) -> None:
+    model_file(directory, name).unlink(missing_ok=True)
 
 
 # --------------------------------------------------------------------------- examples

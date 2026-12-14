@@ -640,7 +640,11 @@ class PropertiesPanel(QWidget):
         self._comp: cp.Composition | None = None
         self._block: cp.Block | None = None
         self._editors: dict[str, QWidget] = {}
+        self._others: dict[str, QLabel] = {}      # the value in the other unit (% or V)
+        self._volt_editors: set[str] = set()      # parameters currently edited in volts
         self._target: TrCombo | None = None
+        self._amplitude, self._offset = 1.0, 0.0  # output range, for volt conversions
+        self._level_unit = cp.UNIT_VOLTS
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -688,6 +692,36 @@ class PropertiesPanel(QWidget):
     def block(self) -> cp.Block | None:
         return self._block
 
+    def set_output(self, amplitude: float, offset: float, level_unit: str) -> None:
+        """Output range used to show levels in volts, and the unit chosen for them."""
+        unit_changed = level_unit != self._level_unit
+        self._amplitude, self._offset, self._level_unit = amplitude, offset, level_unit
+        if unit_changed:
+            self.show_block(self._comp, self._block)
+        else:
+            self.refresh_values()
+
+    # ------------------------------------------------------------------ volt conversions
+    def _in_volts(self, param: cp.Param) -> bool:
+        return bool(param.unit) and self._level_unit == cp.UNIT_VOLTS and self._amplitude > 0
+
+    def _volts(self, param: cp.Param, percent: float) -> float:
+        return cp.percent_to_volts(param.unit, percent, self._amplitude, self._offset)
+
+    def _percent(self, param: cp.Param, volts: float) -> float:
+        return cp.volts_to_percent(param.unit, volts, self._amplitude, self._offset)
+
+    def _other_text(self, param: cp.Param, percent: float) -> str:
+        if param.name in self._volt_editors:
+            return f"{percent:.4g} %"
+        volts = self._volts(param, percent)
+        return f"{volts:.4g} {'Vpp' if param.unit == cp.VPP else 'V'}"
+
+    def _set_volt_range(self, editor: NumberSpinBox, param: cp.Param) -> None:
+        editor.blockSignals(True)
+        editor.setRange(self._volts(param, param.minimum), self._volts(param, param.maximum))
+        editor.blockSignals(False)
+
     def _act(self, action: str) -> None:
         if self._block is not None:
             self.action_requested.emit(action, self._block.uid)
@@ -699,6 +733,8 @@ class PropertiesPanel(QWidget):
         while self.form.rowCount():
             self.form.removeRow(0)
         self._editors.clear()
+        self._others.clear()
+        self._volt_editors.clear()
         self._target = None
         self.error.clear()
         self.info.clear()
@@ -727,7 +763,19 @@ class PropertiesPanel(QWidget):
         for param in element.params:
             editor = self._make_editor(param, block.params[param.name])
             self._editors[param.name] = editor
-            self.form.addRow(tr(f"builder.param.{param.name}"), editor)
+            field = editor
+            if param.unit:
+                other = QLabel(self._other_text(param, block.params[param.name]), objectName="dim")
+                other.setMinimumWidth(64)
+                other.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                self._others[param.name] = other
+                field = QWidget()
+                row = QHBoxLayout(field)
+                row.setContentsMargins(0, 0, 0, 0)
+                row.setSpacing(6)
+                row.addWidget(editor, 1)
+                row.addWidget(other)
+            self.form.addRow(tr(f"builder.param.{param.name}"), field)
 
     def _make_editor(self, param: cp.Param, value) -> QWidget:
         name = param.name
@@ -747,6 +795,16 @@ class PropertiesPanel(QWidget):
             editor.setSuffix(param.suffix)
             editor.setValue(int(value))
             editor.valueChanged.connect(lambda v: self._emit(name, v))
+        elif self._in_volts(param):
+            self._volt_editors.add(name)
+            editor = NumberSpinBox()
+            editor.setDecimals(3)
+            editor.setSingleStep(0.1)
+            editor.setSuffix(" Vpp" if param.unit == cp.VPP else " V")
+            editor.setAccelerated(True)
+            self._set_volt_range(editor, param)
+            editor.setValue(self._volts(param, float(value)))
+            editor.valueChanged.connect(lambda v, p=param: self._emit(p.name, self._percent(p, v)))
         else:
             editor = NumberSpinBox()
             editor.setDecimals(param.decimals if param.decimals else 1)
@@ -781,12 +839,20 @@ class PropertiesPanel(QWidget):
         if self._block is None:
             return
         self.name.setText(block_label(self._comp, self._block))
+        element = self._block.element
         for name, editor in self._editors.items():
+            value = self._block.params[name]
+            param = element.param(name)
+            if name in self._others:
+                self._others[name].setText(self._other_text(param, value))
+            if name in self._volt_editors:
+                self._set_volt_range(editor, param)
             if editor.hasFocus() or (isinstance(editor, QSpinBox | NumberSpinBox) and editor.lineEdit().hasFocus()):
                 continue
-            value = self._block.params[name]
             editor.blockSignals(True)
-            if isinstance(editor, TrCombo):
+            if name in self._volt_editors:
+                editor.setValue(self._volts(param, value))
+            elif isinstance(editor, TrCombo):
                 editor.set_value(value)
             elif isinstance(editor, QLineEdit):
                 if editor.text() != value and not self.error.text():

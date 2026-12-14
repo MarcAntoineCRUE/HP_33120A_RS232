@@ -177,3 +177,46 @@ def test_load_rejects_bad_files(tmp_path):
         with pytest.raises(cp.SignalFileError):
             cp.load_composition(bad)
     assert issubclass(cp.SignalFileError, wf.WaveformFileError)
+
+
+def test_output_range_conversions():
+    assert cp.levels_to_amplitude(0.0, 5.0) == (5.0, 2.5)
+    assert cp.amplitude_to_levels(5.0, 2.5) == (0.0, 5.0)
+    amp, off = 5.0, 2.5                                      # 0 V ... 5 V
+    assert cp.percent_to_volts(cp.LEVEL, -100, amp, off) == 0.0
+    assert cp.percent_to_volts(cp.LEVEL, 100, amp, off) == 5.0
+    assert cp.volts_to_percent(cp.LEVEL, 3.3, amp, off) == pytest.approx(32.0)
+    assert cp.percent_to_volts(cp.VPP, 50, amp, off) == 2.5
+    assert cp.percent_to_volts(cp.DELTA, 20, amp, off) == 0.5
+    for unit in (cp.LEVEL, cp.VPP, cp.DELTA):
+        assert cp.volts_to_percent(unit, cp.percent_to_volts(unit, 37.0, amp, off), amp, off) == pytest.approx(37.0)
+    with pytest.raises(ValueError):
+        cp.volts_to_percent(cp.LEVEL, 1.0, 0.0, 0.0)
+    units = {(e.kind, p.name): p.unit for e in cp.ELEMENTS.values() for p in e.params}
+    assert units[("hold", "level")] == cp.LEVEL and units[("sine", "amplitude")] == cp.VPP
+    assert units[("add_tone", "level")] == cp.VPP and units[("square", "duty")] == ""
+
+
+def test_output_problems():
+    assert cp.output_problems(5.0, 2.5, cp.LOAD_50) == []            # exactly at the 5 V limit
+    assert cp.output_problems(5.0, 2.5, cp.LOAD_HIGH_Z) == []
+    assert [c for c, _ in cp.output_problems(6.0, 2.5, cp.LOAD_50)] == ["peak"]
+    assert [c for c, _ in cp.output_problems(12.0, 0.0, cp.LOAD_50)] == ["amplitude_high", "peak"]
+    assert [c for c, _ in cp.output_problems(0.06, 0.0, cp.LOAD_HIGH_Z)] == ["amplitude_low"]
+    assert cp.output_problems(0.0, 0.0, cp.LOAD_50) == [("order", {})]
+
+
+def test_load_and_display_options_are_saved(tmp_path):
+    comp = cp.PRESETS["burst"]()
+    comp.load, comp.range_mode, comp.level_unit = cp.LOAD_HIGH_Z, cp.RANGE_AMPLITUDE, cp.UNIT_PERCENT
+    path = tmp_path / "z.hpsig"
+    cp.save_composition(comp, path)
+    assert '"load": "highz"' in path.read_text(encoding="utf-8")       # valid JSON, no Infinity
+    loaded = cp.load_composition(path)
+    assert (loaded.load, loaded.range_mode, loaded.level_unit) == (cp.LOAD_HIGH_Z, cp.RANGE_AMPLITUDE,
+                                                                    cp.UNIT_PERCENT)
+    data = comp.to_dict()
+    for key in ("load", "range_mode", "level_unit"):                    # files from the first version
+        del data[key]
+    old = cp.Composition.from_dict(data)
+    assert (old.load, old.range_mode, old.level_unit) == (cp.LOAD_50, cp.RANGE_LEVELS, cp.UNIT_VOLTS)

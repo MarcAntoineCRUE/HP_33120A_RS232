@@ -6,7 +6,7 @@ import math
 import random
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QKeyEvent, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QButtonGroup, QComboBox, QDoubleSpinBox, QHBoxLayout, QPushButton,
     QSizePolicy, QWidget,
@@ -36,7 +36,32 @@ def format_si(value: float, unit: str, digits: int = 6) -> str:
 
 
 class NumberSpinBox(QDoubleSpinBox):
-    """QDoubleSpinBox that hides trailing zeros: 1.5 instead of 1.500000."""
+    """QDoubleSpinBox that hides trailing zeros (1.5 instead of 1.500000) and takes both
+    ``,`` and ``.`` (main keyboard or numeric keypad) as decimal separator, whatever the
+    Windows regional settings are. Typed or pasted, the separator is shown the locale's way.
+    """
+
+    SEPARATORS = (".", ",")
+
+    def _normalize(self, text: str) -> str:
+        point = self.locale().decimalPoint()
+        for separator in self.SEPARATORS:
+            if separator != point:
+                text = text.replace(separator, point)
+        return text
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        point = self.locale().decimalPoint()
+        if event.text() in self.SEPARATORS and event.text() != point:
+            event = QKeyEvent(event.type(), event.key(), event.modifiers(), point,
+                              event.isAutoRepeat(), event.count())
+        super().keyPressEvent(event)
+
+    def validate(self, text: str, pos: int):
+        return super().validate(self._normalize(text), pos)
+
+    def valueFromText(self, text: str) -> float:
+        return super().valueFromText(self._normalize(text))
 
     def textFromValue(self, value: float) -> str:
         loc = self.locale()
@@ -90,7 +115,7 @@ class UnitSpinBox(QWidget):
         self._spin.setKeyboardTracking(False)
         self._spin.setAccelerated(True)
         self._spin.setCorrectionMode(QAbstractSpinBox.CorrectionMode.CorrectToNearestValue)
-        self._spin.setGroupSeparatorShown(True)
+        self._spin.setGroupSeparatorShown(False)   # "," is a decimal separator here
         self._combo = QComboBox()
         for label, factor in units:
             self._combo.addItem(label, factor)

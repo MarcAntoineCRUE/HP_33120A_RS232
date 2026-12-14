@@ -55,10 +55,12 @@ If the instrument does not answer, try flow control *None*, check baud rate and 
 | Waveform | Sine, square, triangle, ramp, noise, DC, arbitrary. Frequency, amplitude (Vpp/Vrms/dBm), offset, 50 Ω / High-Z load, duty cycle, sync. Live preview and optional auto-apply |
 | Modulation | AM, FM, FSK, burst, sweep. Trigger source and software trigger (`*TRG`) |
 | Arbitrary | Waveform catalog, select and output, delete user waveforms |
-| Signal builder | **Works offline, no code.** Drag configurable elements from a catalog: 15 signal blocks (sine, square, triangle, sawtooth, pulse/trapezoid, hold, ramp, exponential, staircase, gaussian, sinc, damped sine, chirp, noise, math formula) placed on a timeline, and 15 effects (gain, shift, fade, AM, decay, add tone, add noise, clip, quantize, smooth, invert, reverse, rectify, repeat, normalize) applied to the whole signal or to one block. Live preview, undo/redo, examples, `.hpsig` projects, export to `.hpwf`/`.csv`, open in the editor or send to the instrument |
+| Signal builder | **Works offline, no code.** Drag configurable elements from a catalog: 15 signal blocks (sine, square, triangle, sawtooth, pulse/trapezoid, hold, ramp, exponential, staircase, gaussian, sinc, damped sine, chirp, noise, math formula) placed on a timeline, and 15 effects (gain, shift, fade, AM, decay, add tone, add noise, clip, quantize, smooth, invert, reverse, rectify, repeat, normalize) applied to the whole signal or to one block. Output range as low / high level (e.g. 0 V … 5 V) or amplitude / offset, output load (50 Ω / High-Z, sent with the waveform), block levels edited in volts or in % of the range, instrument limits checked before sending. Live preview, undo/redo, examples, `.hpsig` projects, export to `.hpwf`/`.csv`, open in the editor or send to the instrument |
 | Waveform editor | **Works offline.** Design an arbitrary waveform (generators, freehand drawing, normalize / invert / reverse / smooth / resample), save it on the PC (`.hpwf`, or `.csv` for export / import), load it later, and send it to the instrument when connected (volatile memory, optionally stored under a name) |
 | System | `*IDN?`, SCPI version, reset, self-test, beep, remote/local, error queue, front panel display/text, save/recall states 1–3 and the power-down state |
 | SCPI terminal | Raw commands with history (↑/↓), autocompletion and a log you can save |
+
+Every decimal field accepts both `,` and `.` (main keyboard or numeric keypad), whatever the Windows regional settings.
 
 After every action the app reads `SYST:ERR?` and reports instrument errors in the status bar,
 the terminal and the System page.

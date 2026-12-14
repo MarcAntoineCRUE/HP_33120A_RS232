@@ -13,8 +13,8 @@ from pathlib import Path
 from PySide6.QtCore import QRegularExpression, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QRegularExpressionValidator, QShortcut
 from PySide6.QtWidgets import (
-    QCheckBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
-    QPushButton, QSpinBox, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+    QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from ...core import composer as cp
@@ -22,7 +22,7 @@ from ...core import waveform as wf
 from ...core.instrument import Limits, Shape
 from ...i18n import tr
 from ..builder_widgets import CatalogPanel, EffectsList, PropertiesPanel, TimelineWidget
-from ..widgets import FREQ_UNITS, VOLT_UNITS, TrCombo, UnitSpinBox, WaveformCanvas, format_si
+from ..widgets import FREQ_UNITS, VOLT_UNITS, ChoiceChips, TrCombo, UnitSpinBox, WaveformCanvas, format_si
 from .base import BasePage
 from .editor import send_waveform
 
@@ -49,10 +49,13 @@ class BuilderPage(BasePage):
         self._dirty = False
         self._connected = False
         self._last_dir = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+        # the personal model library: one .hpsig file per model, kept in the per-user data folder
+        self.models_dir = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)) / "models"
         self._render_timer = QTimer(self, singleShot=True, interval=30)
         self._render_timer.timeout.connect(self._render)
 
         self.content_layout.addLayout(self._build_toolbar())
+        self.content_layout.addLayout(self._build_models_row())
         self.canvas = WaveformCanvas()
         self.canvas.set_editable(False)
         self.canvas.setMinimumHeight(200)
@@ -123,6 +126,26 @@ class BuilderPage(BasePage):
         self.clear_button.clicked.connect(self.clear)
         return row
 
+    def _build_models_row(self) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.model_combo = QComboBox()
+        self.model_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.model_combo.setMinimumContentsLength(16)
+        self.model_load_button = self.bind(QPushButton(), "builder.model_load")
+        self.model_save_button = self.bind(QPushButton(), "builder.model_save")
+        self.model_delete_button = self.bind(QPushButton(), "builder.model_delete")
+        row.addWidget(self.label("builder.models"))
+        row.addWidget(self.model_combo)
+        for button in (self.model_load_button, self.model_save_button, self.model_delete_button):
+            row.addWidget(button)
+        row.addStretch(1)
+        self.model_load_button.clicked.connect(self.load_model)
+        self.model_save_button.clicked.connect(self.save_model)
+        self.model_delete_button.clicked.connect(self.delete_model)
+        self.refresh_models()
+        return row
+
     def _build_catalog(self) -> QWidget:
         card = self.card("builder.catalog")
         card.setFixedWidth(240)
@@ -172,6 +195,14 @@ class BuilderPage(BasePage):
         card = self.card("builder.properties")
         card.setFixedWidth(310)
         layout = QVBoxLayout(card)
+        units = QHBoxLayout()
+        units.addWidget(self.label("builder.units"))
+        self.level_unit = ChoiceChips()
+        self.level_unit.add_option(cp.UNIT_VOLTS, "")
+        self.level_unit.add_option(cp.UNIT_PERCENT, "")
+        units.addWidget(self.level_unit, 1)
+        layout.addLayout(units)
+        self.level_unit.changed.connect(self._on_level_unit)
         self.props = PropertiesPanel()
         layout.addWidget(self.props)
         self.props.param_changed.connect(self._on_param)
@@ -188,14 +219,39 @@ class BuilderPage(BasePage):
         self.add_row(form, "editor.name", self.name)
         self.frequency = UnitSpinBox(FREQ_UNITS, Limits.FREQ_MIN, Limits.FREQ_MAX[Shape.USER], 1e3)
         self.add_row(form, "editor.frequency", self.frequency)
-        self.amplitude = UnitSpinBox(VOLT_UNITS, 0.05, 20.0, 1.0, decimals=4, auto_unit=False, default_unit="V")
+        self.load = TrCombo([(cp.LOAD_50, "wave.load.50"), (cp.LOAD_HIGH_Z, "wave.load.highz")])
+        self.add_row(form, "wave.load", self.load)
+        load_hint = self.bind(QLabel(objectName="hint"), "builder.load_hint")
+        load_hint.setWordWrap(True)
+        form.addRow(load_hint)
+        self.range_mode = ChoiceChips()
+        self.range_mode.add_option(cp.RANGE_LEVELS, "")
+        self.range_mode.add_option(cp.RANGE_AMPLITUDE, "")
+        self.add_row(form, "builder.range", self.range_mode)
+        # both ways of giving the output range are kept in step; only one pair is shown
+        self.low = UnitSpinBox(VOLT_UNITS, -10.0, 10.0, -0.5, decimals=4, auto_unit=False, default_unit="V")
+        self.add_row(form, "builder.low", self.low)
+        self.high = UnitSpinBox(VOLT_UNITS, -10.0, 10.0, 0.5, decimals=4, auto_unit=False, default_unit="V")
+        self.add_row(form, "builder.high", self.high)
+        self.amplitude = UnitSpinBox(VOLT_UNITS, 0.01, 20.0, 1.0, decimals=4, auto_unit=False, default_unit="V")
         self.add_row(form, "editor.amplitude", self.amplitude)
         self.offset = UnitSpinBox(VOLT_UNITS, -10.0, 10.0, 0.0, decimals=4, auto_unit=False, default_unit="V")
         self.add_row(form, "editor.offset", self.offset)
+        self.range_info = QLabel(objectName="dim")
+        form.addRow(self.range_info)
+        self.range_error = QLabel(objectName="error")
+        self.range_error.setWordWrap(True)
+        form.addRow(self.range_error)
         self.description = QLineEdit()
         self.add_row(form, "editor.description", self.description)
-        for widget in (self.frequency, self.amplitude, self.offset):
-            widget.valueChanged.connect(self._on_output_changed)
+        self._output_form = form
+        self.frequency.valueChanged.connect(self._on_output_changed)
+        self.load.currentIndexChanged.connect(self._on_output_changed)
+        self.low.valueChanged.connect(self._on_levels_changed)
+        self.high.valueChanged.connect(self._on_levels_changed)
+        self.amplitude.valueChanged.connect(self._on_amplitude_changed)
+        self.offset.valueChanged.connect(self._on_amplitude_changed)
+        self.range_mode.changed.connect(self._on_range_mode)
         self.name.textChanged.connect(self._on_output_changed)
         self.description.textChanged.connect(self._on_output_changed)
         return card
@@ -250,7 +306,8 @@ class BuilderPage(BasePage):
         self.comp = comp
         self.timeline.set_composition(comp)
         self.effects_list.set_composition(comp)
-        widgets = (self.name, self.description, self.frequency, self.amplitude, self.offset, self.count)
+        widgets = (self.name, self.description, self.frequency, self.amplitude, self.offset, self.count,
+                   self.low, self.high, self.load)
         for widget in widgets:
             widget.blockSignals(True)
         self.name.setText(comp.name)
@@ -258,9 +315,18 @@ class BuilderPage(BasePage):
         self.frequency.setValue(comp.frequency)
         self.amplitude.setValue(comp.amplitude)
         self.offset.setValue(comp.offset)
+        low, high = cp.amplitude_to_levels(comp.amplitude, comp.offset)
+        self.low.setValue(low)
+        self.high.setValue(high)
+        self.load.set_value(comp.load)
         self.count.setValue(comp.points)
         for widget in widgets:
             widget.blockSignals(False)
+        self.range_mode.set_value(comp.range_mode)
+        self.level_unit.set_value(comp.level_unit)
+        self._show_range_rows()
+        self._update_range_feedback()
+        self.props.set_output(comp.amplitude, comp.offset, comp.level_unit)
         self.select(selected)
         self._render()
 
@@ -420,6 +486,92 @@ class BuilderPage(BasePage):
         self._mark_dirty()
         self.status_message.emit(tr("builder.example_loaded", name=self.preset.currentText()))
 
+    # ------------------------------------------------------------------ model library
+    def refresh_models(self, select: str | None = None) -> None:
+        """Re-read the library folder into the combo box, keeping (or choosing) the selection."""
+        current = select if select is not None else self.model_combo.currentText()
+        names = cp.list_models(self.models_dir)
+        self.model_combo.blockSignals(True)
+        self.model_combo.clear()
+        if names:
+            self.model_combo.addItems(names)
+            index = self.model_combo.findText(current)
+            self.model_combo.setCurrentIndex(max(index, 0))
+        else:
+            self.model_combo.addItem(tr("builder.model_none"))
+        self.model_combo.blockSignals(False)
+        self.model_combo.setEnabled(bool(names))
+        self.model_load_button.setEnabled(bool(names))
+        self.model_delete_button.setEnabled(bool(names))
+
+    def _selected_model(self) -> str | None:
+        return self.model_combo.currentText() if self.model_combo.isEnabled() else None
+
+    def save_model(self) -> bool:
+        """Ask for a name and keep the current composition in the library."""
+        default = self._selected_model() or self.comp.name
+        text, ok = QInputDialog.getText(self, tr("builder.model_save"), tr("builder.model_name_prompt"),
+                                        QLineEdit.EchoMode.Normal, default)
+        return ok and self.save_model_as(text)
+
+    def save_model_as(self, text: str, overwrite: bool | None = None) -> bool:
+        name = cp.model_name(text)
+        if not name:
+            QMessageBox.warning(self, tr("builder.model_save"), tr("builder.model_bad_name"))
+            return False
+        if cp.model_file(self.models_dir, name).exists():
+            if overwrite is None:
+                overwrite = QMessageBox.question(
+                    self, tr("builder.model_save"), tr("builder.model_overwrite", name=name),
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel) == QMessageBox.StandardButton.Yes
+            if not overwrite:
+                return False
+        try:
+            cp.save_model(self.comp, name, self.models_dir)
+        except OSError as exc:
+            QMessageBox.warning(self, tr("builder.model_save"), str(exc))
+            return False
+        self.refresh_models(select=name)
+        self.status_message.emit(tr("builder.model_saved", name=name))
+        return True
+
+    def load_model(self, name: str | None = None) -> bool:
+        """Replace the composition by a saved model. Like an example, it is one undo step."""
+        name = name or self._selected_model()
+        if not name:
+            return False
+        try:
+            comp = cp.load_composition(cp.model_file(self.models_dir, name))
+        except cp.SignalFileError as exc:
+            QMessageBox.warning(self, tr("builder.model_load"), str(exc))
+            return False
+        self._checkpoint()
+        self._set_composition(comp)
+        self._mark_dirty()
+        self._update_send_enabled()
+        self.refresh_models(select=name)
+        self.status_message.emit(tr("builder.model_loaded", name=name))
+        return True
+
+    def delete_model(self, confirm: bool = True) -> bool:
+        name = self._selected_model()
+        if not name:
+            return False
+        if confirm and QMessageBox.question(
+                self, tr("builder.model_delete"), tr("builder.model_delete_confirm", name=name),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
+            return False
+        try:
+            cp.delete_model(self.models_dir, name)
+        except OSError as exc:
+            QMessageBox.warning(self, tr("builder.model_delete"), str(exc))
+            return False
+        self.refresh_models()
+        self.status_message.emit(tr("builder.model_deleted", name=name))
+        return True
+
     def _on_count(self, value: int) -> None:
         self._checkpoint("points")
         self.comp.points = value
@@ -429,11 +581,70 @@ class BuilderPage(BasePage):
         self.comp.name = self.name.text()
         self.comp.description = self.description.text()
         self.comp.frequency = self.frequency.value()
-        self.comp.amplitude = self.amplitude.value()
-        self.comp.offset = self.offset.value()
+        self.comp.load = self.load.value()
         self._mark_dirty()
+        self._update_range_feedback()
         self._update_send_enabled()
+        self.props.set_output(self.comp.amplitude, self.comp.offset, self.comp.level_unit)
         self._render_timer.start()
+
+    def _on_levels_changed(self, *_args) -> None:
+        """Low / high level edited: derive amplitude and offset (only while high > low)."""
+        low, high = self.low.value(), self.high.value()
+        if high > low:
+            self.comp.amplitude, self.comp.offset = cp.levels_to_amplitude(low, high)
+            for widget, value in ((self.amplitude, self.comp.amplitude), (self.offset, self.comp.offset)):
+                widget.blockSignals(True)
+                widget.setValue(value)
+                widget.blockSignals(False)
+        self._on_output_changed()
+
+    def _on_amplitude_changed(self, *_args) -> None:
+        self.comp.amplitude, self.comp.offset = self.amplitude.value(), self.offset.value()
+        low, high = cp.amplitude_to_levels(self.comp.amplitude, self.comp.offset)
+        for widget, value in ((self.low, low), (self.high, high)):
+            widget.blockSignals(True)
+            widget.setValue(value)
+            widget.blockSignals(False)
+        self._on_output_changed()
+
+    def _on_range_mode(self, mode: str) -> None:
+        self.comp.range_mode = mode
+        self._show_range_rows()
+        self._update_range_feedback()
+
+    def _on_level_unit(self, unit: str) -> None:
+        self.comp.level_unit = unit
+        self.props.set_output(self.comp.amplitude, self.comp.offset, unit)
+        self._update_block_info()
+
+    def _show_range_rows(self) -> None:
+        levels = self.comp.range_mode == cp.RANGE_LEVELS
+        for widget, visible in ((self.low, levels), (self.high, levels),
+                                (self.amplitude, not levels), (self.offset, not levels)):
+            self._output_form.setRowVisible(widget, visible)
+
+    def range_problems(self) -> list[str]:
+        """Reasons why the output range cannot be sent (translated), empty when it is fine."""
+        if self.comp.range_mode == cp.RANGE_LEVELS and self.high.value() <= self.low.value():
+            return [tr("builder.limit.order")]
+        load = tr("wave.load.highz" if self.comp.load == cp.LOAD_HIGH_Z else "wave.load.50")
+        texts = []
+        for code, values in cp.output_problems(self.comp.amplitude, self.comp.offset, self.comp.load):
+            values = {k: format_si(v, "Vpp" if k in ("vpp", "min", "max") and code != "peak" else "V", 4)
+                      for k, v in values.items()}
+            texts.append(tr(f"builder.limit.{code}", load=load, **values))
+        return texts
+
+    def _update_range_feedback(self) -> None:
+        low, high = cp.amplitude_to_levels(self.comp.amplitude, self.comp.offset)
+        if self.comp.range_mode == cp.RANGE_LEVELS:
+            self.range_info.setText(tr("builder.range_as_amplitude", vpp=format_si(self.comp.amplitude, "Vpp", 4),
+                                       offset=format_si(self.comp.offset, "V", 4)))
+        else:
+            self.range_info.setText(tr("builder.range_as_levels", low=format_si(low, "V", 4),
+                                       high=format_si(high, "V", 4)))
+        self.range_error.setText("\n".join("⚠ " + t for t in self.range_problems()))
 
     # ------------------------------------------------------------------ preview
     def _render(self) -> None:
@@ -488,19 +699,27 @@ class BuilderPage(BasePage):
         self.file_label.setText(f"{name}{' •' if self._dirty else ''}")
 
     def retranslate(self) -> None:
+        self.range_mode.set_text(cp.RANGE_LEVELS, tr("builder.range.levels"))
+        self.range_mode.set_text(cp.RANGE_AMPLITUDE, tr("builder.range.amplitude"))
+        self.level_unit.set_text(cp.UNIT_VOLTS, tr("builder.units.volts"))
+        self.level_unit.set_text(cp.UNIT_PERCENT, tr("builder.units.percent"))
+        self._update_range_feedback()
+        self._update_send_enabled()
         self.catalog.retranslate()
         self.effects_list.refresh()
         self.timeline.update()
         self.select(self._selected)
         self._update_file_label()
         self._update_undo_buttons()
+        self.refresh_models()
         self._render()
         self.offline_hint.setText("" if self._connected else tr("editor.offline"))
 
     def _update_send_enabled(self) -> None:
         ok = wf.is_valid_name(self.name.text()) or not self.store.isChecked()
-        self.send_button.setEnabled(self._connected and ok)
-        self.send_button.setToolTip("" if self._connected else tr("editor.offline"))
+        problems = self.range_problems()
+        self.send_button.setEnabled(self._connected and ok and not problems)
+        self.send_button.setToolTip(tr("editor.offline") if not self._connected else "\n".join(problems))
 
     def set_connected(self, connected: bool) -> None:
         super().set_connected(connected)
@@ -595,4 +814,9 @@ class BuilderPage(BasePage):
 
     # ------------------------------------------------------------------ instrument
     def send_to_instrument(self) -> None:
-        send_waveform(self, self.comp.to_waveform(), self.store.isChecked(), self.output_now.isChecked())
+        problems = self.range_problems()
+        if problems:
+            QMessageBox.warning(self, tr("editor.send"), "\n".join(problems))
+            return
+        send_waveform(self, self.comp.to_waveform(), self.store.isChecked(), self.output_now.isChecked(),
+                      load=self.comp.load)

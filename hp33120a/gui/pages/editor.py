@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...core import waveform as wf
-from ...core.instrument import BUILTIN_ARBS, Limits, Shape
+from ...core.instrument import BUILTIN_ARBS, Limits, Shape, VoltageUnit
 from ...i18n import tr
 from ..widgets import FREQ_UNITS, VOLT_UNITS, TrCombo, UnitSpinBox, WaveformCanvas, format_si
 from .base import BasePage
@@ -342,8 +342,14 @@ class EditorPage(BasePage):
         return True
 
 
-def send_waveform(page: BasePage, wave: wf.ArbWaveform, store: bool, output: bool) -> None:
-    """Download ``wave``, optionally store it under its name and output it (shared by editor pages)."""
+def send_waveform(page: BasePage, wave: wf.ArbWaveform, store: bool, output: bool,
+                  load: float | None = None) -> None:
+    """Download ``wave``, optionally store it under its name and output it (shared by editor pages).
+
+    ``load`` (50 or math.inf) is sent first when given, because it changes the voltage limits.
+    Frequency, amplitude (in Vpp, whatever unit the Waveform page used last) and offset are then
+    set in one APPL:USER command, so no intermediate state can break the offset/amplitude limits.
+    """
     try:
         wave.validate(check_name=store)
         if store and wave.name.upper() in (*BUILTIN_ARBS, "VOLATILE"):
@@ -356,11 +362,12 @@ def send_waveform(page: BasePage, wave: wf.ArbWaveform, store: bool, output: boo
         dev.download_arb(wave.points)
         if store:
             dev.copy_arb(wave.name)
+        if load is not None:
+            dev.set_output_load(load)
         if output:
             dev.select_arb(wave.name if store else "VOLATILE")
-            dev.set_frequency(wave.frequency)
-            dev.set_amplitude(wave.amplitude)
-            dev.set_offset(wave.offset)
+            dev.set_voltage_unit(VoltageUnit.VPP)
+            dev.apply(Shape.USER, wave.frequency, wave.amplitude, wave.offset)
 
     def done(_):
         page.status_message.emit(tr("editor.sent", name=wave.name if store else "VOLATILE"))
