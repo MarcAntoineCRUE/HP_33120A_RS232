@@ -274,6 +274,7 @@
   "builder.preset.ringing": "Pulse with ringing",
   "builder.preset.staircase": "Staircase and discharge",
   "builder.preset.chirp": "Modulated chirp",
+  "builder.preset.ntc_l2a": "NTC liquid → air transition (L2ACheck)",
   "builder.points": "Points",
   "builder.undo": "Undo",
   "builder.redo": "Redo",

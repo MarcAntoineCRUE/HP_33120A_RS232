@@ -274,6 +274,7 @@
   "builder.preset.ringing": "Impulsion avec oscillations",
   "builder.preset.staircase": "Escalier et décharge",
   "builder.preset.chirp": "Chirp modulé",
+  "builder.preset.ntc_l2a": "NTC : transition liquide → air (L2ACheck)",
   "builder.points": "Points",
   "builder.undo": "Annuler",
   "builder.redo": "Rétablir",

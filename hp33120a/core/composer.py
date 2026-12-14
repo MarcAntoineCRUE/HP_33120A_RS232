@@ -909,10 +909,59 @@ def _preset_chirp() -> Composition:
     return c
 
 
+NTC_TAU_AIR = 2.0      # s, P25 thermoprobe thermal time constant, still air at 25 C (datasheet table A)
+NTC_TAU_WATER = 0.023  # s, P25 thermoprobe thermal time constant, plunge into water
+
+
+def _exact_exponential(duration: float, tau: float, start: float, target: float) -> dict:
+    """Parameters of an ``exponential`` block that follows the true first-order response
+    ``start -> target`` with time constant ``tau`` (s) and is cut after ``duration`` (s).
+
+    The element always ends on ``to_level``, so ``to_level`` is set to where the true response
+    is at the cut: the curve is then exactly ``start + (target - start) * (1 - exp(-t / tau))``.
+    """
+    k = duration / tau
+    return {"duration": duration, "from_level": start, "curvature": k,
+            "to_level": target + (start - target) * math.exp(-k)}
+
+
+def _preset_ntc_l2a() -> Composition:
+    """NTC liquid -> air test signal for the ``L2ACheck`` bench state: two fronts exactly 10 s apart.
+
+    Levels are linear in temperature: T_liq = 26 C -> -60 %, T_air = 34 C -> +60 % (dT = 8 C).
+    Responses are the exact first-order ones of the P25 thermoprobe: liquid -> air rises toward
+    T_air with tau = 2 s (still air), air -> liquid falls toward T_liq with tau = 23 ms (plunge
+    into water). Front 1 is cut after 5 s (91.8 % of the step) to fit the 10 s interval; front 2 is
+    identical over those 5 s and then runs on to T_air (16 s = 8 tau), so the period loops back
+    onto the AIR plateau without a step.
+
+    One point is 10 ms (100 Hz detector rate) and every block is a whole number of points. The
+    40 s period is exactly 0.025 Hz, which the instrument sets with no rounding (10 uHz resolution).
+    """
+    liquid, air = -60.0, 60.0
+    front, drop, interval = 5.0, 0.2, 10.0     # s; the drop lasts 8.7 tau water (leaves < 0.02 %)
+
+    rise1 = _exact_exponential(front, NTC_TAU_AIR, liquid, air)
+    c = Composition(
+        name="NTCL2A", points=4000, frequency=0.025,
+        description="NTC P25 L2ACheck: AIR 6 s, LIQUID 8 s, front 5 s, LIQUID 5 s, front 16 s "
+                    "(exact tau air 2 s, tau water 23 ms); interval between fronts = 10 s",
+    )
+    c.add_segment("hold", params={"duration": 6, "level": air})
+    c.add_segment("exponential", params=_exact_exponential(drop, NTC_TAU_WATER, air, liquid))
+    c.add_segment("hold", params={"duration": 8 - drop, "level": liquid})
+    c.add_segment("exponential", params=rise1)                                            # front 1
+    c.add_segment("exponential", params=_exact_exponential(drop, NTC_TAU_WATER, rise1["to_level"], liquid))
+    c.add_segment("hold", params={"duration": interval - front - drop, "level": liquid})
+    c.add_segment("exponential", params=_exact_exponential(16.0, NTC_TAU_AIR, liquid, air))   # front 2
+    return c
+
+
 PRESETS: dict[str, Callable[[], Composition]] = {
     "burst": _preset_burst,
     "heartbeat": _preset_heartbeat,
     "ringing": _preset_ringing,
     "staircase": _preset_staircase,
     "chirp": _preset_chirp,
+    "ntc_l2a": _preset_ntc_l2a,
 }
