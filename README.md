@@ -1,0 +1,151 @@
+# HP 33120A Controller
+
+A desktop GUI (PySide6 / Qt 6.12) that controls an **HP / Agilent 33120A** function generator over
+**RS-232**, through an **ATEN UC232A** USB-to-serial adapter. The COM port is driven directly
+(no VISA installation needed); NI-VISA can be used instead when it is installed.
+The interface is available in English and French (switch live from *View → Language*), with
+dark and light themes.
+
+## 1. Prerequisites
+
+| Item | Notes |
+|---|---|
+| Python ≥ 3.12 | Development only (tested with 3.15). End users get the compiled installer |
+| ATEN UC232A driver | Windows 10/11 usually installs it automatically (Windows Update). Otherwise from aten.com. The adapter then appears as a `COMx` port |
+| NI-VISA runtime | **Optional.** Only for the *NI-VISA* interface. The default *Direct serial* interface needs nothing |
+| **Null-modem cable** | The 33120A is a DTE, like the PC. Use an HP 34398A or an equivalent DB-9 F/F null-modem cable with DTR/DSR wired |
+
+On the instrument: **Menu → E: I/O MENU → 2: INTERFACE = RS-232**, then **3: BAUD RATE** and
+**4: PARITY**. Factory settings are 9600 baud, None/8 bits. Language must be SCPI.
+
+## 2. Installation
+
+```powershell
+.\setup_venv.ps1          # creates .venv and installs requirements-dev.txt
+```
+
+Or manually:
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+```
+
+## 3. Running
+
+```powershell
+.\run.bat                       # no console window
+.\.venv\Scripts\python.exe main.py
+```
+
+In VS Code, use the **HP 33120A Controller** launch configuration (F5).
+
+1. **Interface**: *Direct serial* (default, nothing to install), *NI-VISA* (if installed) or *Simulation* (no hardware).
+2. **Port**: the UC232A is marked with ★. You can also type a port name (`COM3`) or, with NI-VISA, a resource (`ASRL3::INSTR`).
+3. **⚙**: serial settings. The defaults match the 33120A: 9600 baud, 8N, 2 stop bits, DTR/DSR.
+4. **Connect**: the app sends `SYST:REM`, `*CLS` and `*IDN?`, then reads the full instrument state.
+
+If the instrument does not answer, try flow control *None*, check baud rate and parity, and watch the
+**SCPI terminal** page, which logs every line sent (→) and received (←).
+
+## 4. Features (first bricks)
+
+| Page | Functions |
+|---|---|
+| Waveform | Sine, square, triangle, ramp, noise, DC, arbitrary. Frequency, amplitude (Vpp/Vrms/dBm), offset, 50 Ω / High-Z load, duty cycle, sync. Live preview and optional auto-apply |
+| Modulation | AM, FM, FSK, burst, sweep. Trigger source and software trigger (`*TRG`) |
+| Arbitrary | Waveform catalog, select and output, delete user waveforms |
+| Signal builder | **Works offline, no code.** Drag configurable elements from a catalog: 15 signal blocks (sine, square, triangle, sawtooth, pulse/trapezoid, hold, ramp, exponential, staircase, gaussian, sinc, damped sine, chirp, noise, math formula) placed on a timeline, and 15 effects (gain, shift, fade, AM, decay, add tone, add noise, clip, quantize, smooth, invert, reverse, rectify, repeat, normalize) applied to the whole signal or to one block. Live preview, undo/redo, examples, `.hpsig` projects, export to `.hpwf`/`.csv`, open in the editor or send to the instrument |
+| Waveform editor | **Works offline.** Design an arbitrary waveform (generators, freehand drawing, normalize / invert / reverse / smooth / resample), save it on the PC (`.hpwf`, or `.csv` for export / import), load it later, and send it to the instrument when connected (volatile memory, optionally stored under a name) |
+| System | `*IDN?`, SCPI version, reset, self-test, beep, remote/local, error queue, front panel display/text, save/recall states 1–3 and the power-down state |
+| SCPI terminal | Raw commands with history (↑/↓), autocompletion and a log you can save |
+
+After every action the app reads `SYST:ERR?` and reports instrument errors in the status bar,
+the terminal and the System page.
+
+## 5. Architecture
+
+```
+main.py                     entry point
+hp33120a/
+  app.py                    QApplication bootstrap
+  core/                     no GUI code except controller.py: usable from scripts and tests
+    transport.py            direct serial (pyserial) + NI-VISA transports, port discovery, settings
+    instrument.py           HP33120A driver: one method per SCPI feature, enums, limits
+    simulator.py            in-memory 33120A (used by "Simulation" and the tests)
+    waveform.py             arbitrary waveform model, generators, save / load (no GUI, no instrument)
+    composer.py             signal builder model: element catalog, timeline, effects, formula sandbox, .hpsig files
+    controller.py           QThread worker: FIFO job queue, signals to the GUI
+  gui/
+    main_window.py          window, navigation, menus, status bar
+    connection.py           connection bar + serial settings dialog
+    widgets.py              UnitSpinBox, ChoiceChips, TrCombo, StatusLed, WaveformPreview
+    builder_widgets.py      signal builder: catalog, timeline, effect chain, properties panel (drag and drop)
+    theme.py                dark / light palettes + stylesheet
+    settings.py             persisted preferences (QSettings)
+    pages/                  one file per page (BasePage subclass)
+  i18n/
+    translator.py           live translation, tr("key")
+    locales/en.json, fr.json
+tests/                      pytest: driver, simulator, translations, offscreen GUI
+```
+
+Every instrument call runs on **one worker thread**. RS-232 at 9600 baud is slow, so the GUI never
+freezes and commands never interleave.
+
+### Using the driver from a script
+
+```python
+from hp33120a.core.instrument import HP33120A, Shape
+from hp33120a.core.transport import SerialSettings, SerialTransport
+
+dev = HP33120A(SerialTransport("COM3", SerialSettings()))
+# or, with NI-VISA: VisaTransport(Backend.NI_VISA, "ASRL3::INSTR", SerialSettings())
+print(dev.initialize())                 # SYST:REM + *IDN?
+dev.apply(Shape.SINE, 10e3, 2.0, 0.0)   # 10 kHz, 2 Vpp, 0 V offset
+print(dev.read_errors())
+dev.local(); dev.close()
+```
+
+### Adding a brick (a new feature page)
+
+1. Add the SCPI methods to `HP33120A` in `core/instrument.py`. Add support to `simulator.py` if you
+   want to test without hardware.
+2. Create `gui/pages/my_feature.py` with a `BasePage` subclass. Set `title_key`, `subtitle_key`,
+   `nav_key` and `icon`. Register texts with `self.bind(widget, "key")`, and talk to the instrument with
+   `self.run(lambda dev: dev.my_method(...), on_success=...)`.
+3. Add it to the tuple in `MainWindow._create_pages`.
+4. Add the translation keys to **both** `en.json` and `fr.json`. `tests/test_translations.py` fails
+   if a key is missing.
+
+## 6. Tests
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest
+```
+
+## 7. Building the executable and the installer
+
+```powershell
+.\build.ps1                 # executable + installer
+.\build.ps1 -SkipInstaller  # executable only
+.\build.ps1 -Clean          # full rebuild
+```
+
+Requirements on the build PC: the venv (`setup_venv.ps1` installs Nuitka), the Visual Studio C++
+build tools (MSVC), and [Inno Setup 6](https://jrsoftware.org/isinfo.php).
+
+| Step | Result |
+|---|---|
+| `packaging/make_icon.py` | `build/app.ico` (multi-resolution) |
+| Nuitka | `build/main.dist/HP33120A.exe` + its DLLs: native C compiled with MSVC, link-time optimization, deployment mode, no asserts / docstrings / `site`, isolated, no console window. Only the Qt modules actually used are bundled |
+| Inno Setup (`packaging/installer.iss`) | `dist/HP33120A_Controller_Setup_<version>.exe` |
+
+The installer:
+- installs **per user** into `%LOCALAPPDATA%\Programs\HP 33120A Controller` (AppData), **without administrator rights**,
+- creates a Start menu shortcut (desktop shortcut optional),
+- is in English or French, and the application first starts in the installer's language,
+- registers an uninstaller (Settings → Apps), which also removes the saved preferences.
+
+The compiled application uses the *Direct serial* interface by default, so the target PC needs no
+Python, no VISA and no extra runtime. Only the USB adapter's driver is needed.

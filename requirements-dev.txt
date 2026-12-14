@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest==9.2.0
+nuitka==4.4.3          # native compilation (build.ps1)
+ordered-set==4.1.0     # speeds up Nuitka

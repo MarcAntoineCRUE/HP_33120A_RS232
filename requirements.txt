@@ -1,0 +1,4 @@
+# Runtime dependencies (latest releases, December 2026)
+PySide6==6.12.1        # Qt 6.12 GUI
+pyserial==3.5          # direct COM port access (default, no driver needed) + port names
+pyvisa==1.16.2         # optional NI-VISA access, used only when NI-VISA is installed

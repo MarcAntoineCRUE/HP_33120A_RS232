@@ -3,3 +3,9 @@ __pycache__/
 *.pyc
 *.pyo
 *.pyd
+.pytest_cache/
+*.log
+hp33120a_log_*.txt
+build/
+dist/
+build_log.txt

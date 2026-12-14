@@ -1,0 +1,179 @@
+"""Signal builder model: catalog, layout, effects, formula sandbox, storage."""
+
+import math
+
+import pytest
+
+from hp33120a.core import composer as cp
+from hp33120a.core import waveform as wf
+
+
+def test_catalog_is_consistent():
+    assert set(cp.SIGNAL_KINDS).isdisjoint(cp.EFFECT_KINDS)
+    for kind, element in cp.ELEMENTS.items():
+        defaults = element.defaults()
+        for param in element.params:
+            assert param.coerce(defaults[param.name]) == defaults[param.name], (kind, param.name)
+        preview = element.preview(32)
+        assert len(preview) == 32 and all(-1.0 <= v <= 1.0 for v in preview), kind
+        if element.category == cp.SIGNAL:
+            assert element.params[0].name == "duration"
+        else:
+            assert {"start", "end"} <= {p.name for p in element.params}
+
+
+def test_every_element_renders_alone_and_as_effect():
+    for kind in cp.SIGNAL_KINDS:
+        comp = cp.Composition(points=257)
+        comp.add_segment(kind)
+        points = comp.render()
+        assert len(points) == 257 and all(math.isfinite(v) and -1 <= v <= 1 for v in points), kind
+    for kind in cp.EFFECT_KINDS:
+        comp = cp.Composition(points=100)
+        comp.add_segment("sine")
+        comp.add_effect(kind)
+        assert len(comp.render()) == 100, kind
+
+
+def test_param_coercion():
+    p = cp.ELEMENTS["square"].param("duty")
+    assert p.coerce(150) == 99.0 and p.coerce("abc") == 50.0 and p.coerce(float("nan")) == 50.0
+    steps = cp.ELEMENTS["staircase"].param("steps")
+    assert steps.coerce(4.6) == 5 and isinstance(steps.coerce(4.6), int)
+    assert cp.ELEMENTS["fade"].param("direction").coerce("sideways") == "in"
+    block = cp.Composition().add_segment("sine", params={"cycles": -3, "unknown": 1})
+    assert block.params["cycles"] == 0.25 and "unknown" not in block.params
+
+
+def test_spans_share_points_exactly():
+    comp = cp.Composition(points=1000)
+    a = comp.add_segment("hold", params={"duration": 1})
+    b = comp.add_segment("hold", params={"duration": 1})
+    c = comp.add_segment("hold", params={"duration": 1})
+    spans = comp.spans()
+    assert spans[a.uid][0] == 0 and spans[c.uid][1] == 1000
+    assert spans[a.uid][1] == spans[b.uid][0] and spans[b.uid][1] == spans[c.uid][0]
+    assert sorted(e - s for s, e in spans.values()) == [333, 333, 334]
+
+
+def test_timeline_levels_and_order():
+    comp = cp.Composition(points=100)
+    comp.add_segment("hold", params={"duration": 1, "level": 50})
+    comp.add_segment("hold", params={"duration": 3, "level": -50})
+    points = comp.render()
+    assert points[:25] == [0.5] * 25 and points[25:] == [-0.5] * 75
+    comp.move(comp.segments[1].uid, 0)
+    assert comp.render()[:75] == [-0.5] * 75
+
+
+def test_effect_targets_and_regions():
+    comp = cp.Composition(points=100)
+    first = comp.add_segment("hold", params={"level": 50})
+    comp.add_segment("hold", params={"level": 50})
+    comp.add_effect("invert", first.uid)
+    points = comp.render()
+    assert points[:50] == [-0.5] * 50 and points[50:] == [0.5] * 50
+
+    comp.add_effect("gain", None, params={"factor": 200, "start": 75, "end": 100})
+    points = comp.render()
+    assert points[74] == 0.5 and points[75:] == [1.0] * 25
+    assert comp.region(comp.effects[1]) == (75, 100)
+
+
+def test_clipping_is_reported_and_normalize_fixes_it():
+    comp = cp.Composition(points=64)
+    comp.add_segment("sine")
+    comp.add_effect("gain", params={"factor": 300})
+    assert cp.Composition.count_clipped(comp.render_raw()) > 0
+    assert max(comp.render()) == 1.0
+    comp.add_effect("normalize", params={"peak": 80})
+    assert cp.Composition.count_clipped(comp.render_raw()) == 0
+    assert max(abs(v) for v in comp.render()) == pytest.approx(0.8)
+
+
+def test_individual_effects():
+    ramp = [i / 10 - 0.5 for i in range(10)]
+    fx = {k: cp.ELEMENTS[k] for k in cp.EFFECT_KINDS}
+    params = lambda k, **kw: fx[k].coerce_params(kw)                     # noqa: E731
+    assert fx["reverse"].func(ramp, params("reverse")) == ramp[::-1]
+    assert fx["clip"].func(ramp, params("clip", low=-20, high=20)) == pytest.approx(
+        [max(min(v, 0.2), -0.2) for v in ramp])
+    assert fx["rectify"].func([-0.5, 0.5], params("rectify", mode="half")) == [0.0, 0.5]
+    assert fx["quantize"].func([0.1, 0.9], params("quantize", levels=3)) == pytest.approx([0.0, 1.0])
+    fade = fx["fade"].func([1.0] * 5, params("fade", direction="in"))
+    assert fade[0] == 0.0 and fade[-1] == 1.0
+    assert fx["repeat"].func(list(range(6)), params("repeat", count=2)) == [0, 2, 4, 0, 2, 4]
+    smooth = fx["smooth"].func([0.0, 0.0, 1.0, 0.0, 0.0], params("smooth", window=3))
+    assert smooth == pytest.approx([0.0, 1 / 3, 1 / 3, 1 / 3, 0.0])
+
+
+def test_move_boundary_keeps_total():
+    comp = cp.Composition()
+    for _ in range(3):
+        comp.add_segment("hold", params={"duration": 2})
+    comp.move_boundary(0, 0.5)
+    weights = [b.params["duration"] for b in comp.segments]
+    assert sum(weights) == pytest.approx(6) and weights[0] == pytest.approx(3) and weights[2] == 2
+    comp.move_boundary(1, 2.0)                        # beyond the end: stays inside its pair
+    assert comp.segments[2].params["duration"] >= cp.MIN_DURATION
+
+
+def test_remove_and_duplicate_take_effects_along():
+    comp = cp.Composition()
+    seg = comp.add_segment("sine")
+    comp.add_effect("fade", seg.uid)
+    comp.add_effect("gain")
+    copy_ = comp.duplicate(seg.uid)
+    assert comp.segments[1] is copy_ and len(comp.effects_on(copy_.uid)) == 1
+    comp.remove(seg.uid)
+    assert [e.kind for e in comp.effects] == ["fade", "gain"] and comp.effects[0].target == copy_.uid
+    with pytest.raises(ValueError):
+        comp.add_effect("fade", target=9999)
+    with pytest.raises(ValueError):
+        comp.add_segment("fade")
+
+
+def test_formula_sandbox():
+    code = cp.compile_formula("1 if t < 0.5 else -1")
+    assert cp.evaluate_formula(code, 0.2) == 1.0 and cp.evaluate_formula(code, 0.7) == -1.0
+    assert cp.evaluate_formula(cp.compile_formula("log(t)"), 0.0) == 0.0          # math error -> 0
+    assert cp.evaluate_formula(cp.compile_formula("9**9**9"), 0.5) == 0.0          # overflow, no hang
+    for bad in ('__import__("os")', "t.real", "x + 1", "'text'", "lambda: 1", "[1, 2]", "", "sin(t, k=1)"):
+        with pytest.raises(cp.FormulaError):
+            cp.compile_formula(bad)
+    comp = cp.Composition(points=8)
+    comp.add_segment("formula", params={"expression": "not valid ("})
+    assert comp.render() == [0.0] * 8
+
+
+def test_presets_render_within_range():
+    for name, factory in cp.PRESETS.items():
+        comp = factory()
+        assert comp.segments, name
+        assert cp.Composition.count_clipped(comp.render_raw()) == 0, name
+        comp.to_waveform().validate()
+
+
+def test_save_load_roundtrip(tmp_path):
+    comp = cp.PRESETS["ringing"]()
+    comp.add_effect("add_noise", comp.segments[0].uid, params={"seed": 7})
+    comp.frequency, comp.description = 2500.0, "notes"
+    path = tmp_path / "s.hpsig"
+    cp.save_composition(comp, path)
+    loaded = cp.load_composition(path)
+    assert loaded.render() == comp.render()
+    assert (loaded.frequency, loaded.description, loaded.points) == (2500.0, "notes", comp.points)
+    assert loaded.effects[-1].target == loaded.segments[0].uid
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_load_rejects_bad_files(tmp_path):
+    bad = tmp_path / "bad.hpsig"
+    for text in ("not json", '{"format": "other"}',
+                 '{"format": "hp33120a-signal", "segments": [{"kind": "warp"}]}',
+                 '{"format": "hp33120a-signal", "segments": [], "effects": [{"kind": "gain", "target": 3}]}',
+                 '{"format": "hp33120a-signal", "version": 99}'):
+        bad.write_text(text, encoding="utf-8")
+        with pytest.raises(cp.SignalFileError):
+            cp.load_composition(bad)
+    assert issubclass(cp.SignalFileError, wf.WaveformFileError)

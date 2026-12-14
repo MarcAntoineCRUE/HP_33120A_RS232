@@ -1,0 +1,269 @@
+"""In-memory HP 33120A simulator, so the GUI can be developed without hardware.
+
+It understands the SCPI subset used by the driver (short forms), keeps a
+state table, applies the "one modulation at a time" rule, a few range
+checks, and an error queue.
+"""
+
+from __future__ import annotations
+
+import copy
+import time
+from collections import deque
+
+IDN = "HEWLETT-PACKARD,33120A,0,8.0-5.0-1.0"
+INF = 9.9e37
+
+
+class SimulatedTimeout(TimeoutError):
+    """Raised for queries the real instrument would not answer."""
+
+
+_DEFAULTS = {
+    "FUNC:SHAP": "SIN", "FREQ": 1e3, "VOLT": 0.1, "VOLT:OFFS": 0.0, "VOLT:UNIT": "VPP",
+    "OUTP:LOAD": 50.0, "FUNC:SQU:DCYC": 50.0, "OUTP:SYNC": 1.0,
+    "AM:STAT": 0.0, "AM:DEPT": 100.0, "AM:INT:FUNC": "SIN", "AM:INT:FREQ": 100.0, "AM:SOUR": "BOTH",
+    "FM:STAT": 0.0, "FM:DEV": 100.0, "FM:INT:FUNC": "SIN", "FM:INT:FREQ": 10.0,
+    "FSK:STAT": 0.0, "FSK:FREQ": 100.0, "FSK:INT:RATE": 10.0, "FSK:SOUR": "INT",
+    "BM:STAT": 0.0, "BM:NCYC": 1.0, "BM:PHAS": 0.0, "BM:INT:RATE": 100.0, "BM:SOUR": "INT",
+    "SWE:STAT": 0.0, "FREQ:STAR": 100.0, "FREQ:STOP": 1e3, "SWE:SPAC": "LIN", "SWE:TIME": 1.0,
+    "TRIG:SOUR": "IMM", "DISP": 1.0, "FUNC:USER": "SINC",
+}
+
+_RANGES = {
+    "FREQ": (100e-6, 15e6), "VOLT:OFFS": (-10.0, 10.0), "FUNC:SQU:DCYC": (20.0, 80.0),
+    "AM:DEPT": (0.0, 120.0), "AM:INT:FREQ": (10e-3, 20e3), "FM:DEV": (10e-3, 7.5e6),
+    "FM:INT:FREQ": (10e-3, 10e3), "FSK:FREQ": (10e-3, 15e6), "FSK:INT:RATE": (10e-3, 50e3),
+    "BM:NCYC": (1, INF), "BM:PHAS": (-360.0, 360.0), "BM:INT:RATE": (10e-3, 50e3),
+    "FREQ:STAR": (10e-3, 15e6), "FREQ:STOP": (10e-3, 15e6), "SWE:TIME": (1e-3, 500.0),
+}
+
+_TEXT_KEYS = {"FUNC:SHAP", "VOLT:UNIT", "AM:INT:FUNC", "AM:SOUR", "FM:INT:FUNC", "FSK:SOUR",
+              "BM:SOUR", "SWE:SPAC", "TRIG:SOUR", "FUNC:USER"}
+_BOOL_KEYS = {"OUTP:SYNC", "DISP", "AM:STAT", "FM:STAT", "FSK:STAT", "BM:STAT", "SWE:STAT"}
+_MOD_KEYS = ("AM:STAT", "FM:STAT", "FSK:STAT", "BM:STAT", "SWE:STAT")
+_BUILTIN_ARBS = ["SINC", "NEG_RAMP", "EXP_RISE", "EXP_FALL", "CARDIAC"]
+
+
+class SimulatedTransport:
+    description = "Simulated HP 33120A"
+
+    def __init__(self, latency_s: float = 0.005):
+        self._latency = latency_s
+        self._errors: deque[tuple[int, str]] = deque(maxlen=20)
+        self._stored: dict[int, dict] = {}
+        self._user_arbs: list[str] = []
+        self._volatile = False
+        self.display_text = ""
+        self.remote = False
+        self._reset()
+
+    # ------------------------------------------------------------------ Transport API
+    def write(self, command: str, timeout_ms: int | None = None) -> None:
+        time.sleep(self._latency)
+        for part in command.split(";"):
+            if part.strip():
+                self._execute(part.strip())
+
+    def query(self, command: str, timeout_ms: int | None = None) -> str:
+        time.sleep(self._latency)
+        response = self._execute(command.strip())
+        if response is None:
+            raise SimulatedTimeout(f"No response to {command!r} (timeout)")
+        return response
+
+    def flush_input(self) -> None:
+        pass
+
+    def close(self) -> None:
+        self.remote = False
+
+    # ------------------------------------------------------------------ internals
+    def _reset(self) -> None:
+        self.state = copy.deepcopy(_DEFAULTS)
+
+    def _error(self, code: int, message: str) -> None:
+        self._errors.append((code, message))
+
+    @staticmethod
+    def _fmt(value) -> str:
+        return f"{float(value):+.14E}"
+
+    def _execute(self, command: str) -> str | None:
+        header, _, args = command.partition(" ")
+        header = header.upper().lstrip(":")
+        is_query = header.endswith("?")
+        header = header.rstrip("?")
+        for prefix in ("SOURCE:", "SOUR:"):
+            if header.startswith(prefix):
+                header = header[len(prefix):]
+        args = args.strip()
+
+        # ---- common commands
+        if header == "*IDN":
+            return IDN
+        if header == "*RST":
+            self._reset()
+            return None
+        if header == "*CLS":
+            self._errors.clear()
+            return None
+        if header == "*OPC":
+            return "1" if is_query else None
+        if header == "*TST":
+            return "+0"
+        if header == "*TRG":
+            if self.state["TRIG:SOUR"] != "BUS":
+                self._error(-211, "Trigger ignored")
+            return None
+        if header in ("*SAV", "*RCL", "MEM:STAT:DEL"):
+            return self._memory(header, args)
+        if header == "SYST:ERR":
+            if self._errors:
+                code, message = self._errors.popleft()
+                return f'{code:+d},"{message}"'
+            return '+0,"No error"'
+        if header == "SYST:VERS":
+            return "1993.0"
+        if header in ("SYST:REM", "SYST:RWL"):
+            self.remote = True
+            return None
+        if header in ("SYST:LOC", "SYST:BEEP"):
+            if header == "SYST:LOC":
+                self.remote = False
+            return None
+        if header == "DISP:TEXT":
+            if is_query:
+                return f'"{self.display_text}"'
+            self.display_text = args.strip("\"'")[:12]
+            return None
+        if header == "DISP:TEXT:CLE":
+            self.display_text = ""
+            return None
+        if header.startswith("APPL"):
+            return self._apply(header, args, is_query)
+        if header.startswith("DATA"):
+            return self._data(header, args)
+
+        # ---- generic state table
+        if header in self.state:
+            if is_query:
+                value = self.state[header]
+                if header in _TEXT_KEYS:
+                    return str(value)
+                if header in _BOOL_KEYS:
+                    return "1" if value else "0"
+                return self._fmt(value)
+            self._set(header, args)
+            return None
+
+        self._error(-113, "Undefined header")
+        return None
+
+    def _set(self, key: str, args: str) -> None:
+        text = args.upper()
+        if key in _TEXT_KEYS:
+            self.state[key] = text
+            return
+        if key in _BOOL_KEYS:
+            if text not in ("ON", "OFF", "1", "0"):
+                self._error(-224, "Illegal parameter value")
+                return
+            enabled = text in ("ON", "1")
+            if enabled and key in _MOD_KEYS:
+                for other in _MOD_KEYS:
+                    self.state[other] = 0.0
+            self.state[key] = 1.0 if enabled else 0.0
+            return
+        if text == "INF":
+            value = INF
+        else:
+            try:
+                value = float(text)
+            except ValueError:
+                self._error(-138, "Suffix not allowed")
+                return
+        low, high = _RANGES.get(key, (-INF, INF))
+        if not low <= value <= high:
+            self._error(-222, "Data out of range")
+            value = min(max(value, low), high)
+        if key == "OUTP:LOAD" and value not in (50.0, INF):
+            self._error(-222, "Data out of range")
+            return
+        self.state[key] = value
+
+    def _apply(self, header: str, args: str, is_query: bool) -> str | None:
+        if is_query:
+            s = self.state
+            return f'"{s["FUNC:SHAP"]} {self._fmt(s["FREQ"])},{self._fmt(s["VOLT"])},{self._fmt(s["VOLT:OFFS"])}"'
+        shape = header.partition(":")[2]
+        aliases = {"SINUSOID": "SIN", "SQUARE": "SQU", "TRIANGLE": "TRI", "NOISE": "NOIS"}
+        shape = aliases.get(shape, shape)
+        if shape not in ("SIN", "SQU", "TRI", "RAMP", "NOIS", "DC", "USER"):
+            self._error(-113, "Undefined header")
+            return None
+        self.state["FUNC:SHAP"] = shape
+        values = [v.strip() for v in args.split(",")] if args else []
+        for key, raw in zip(("FREQ", "VOLT", "VOLT:OFFS"), values):
+            if raw.upper() not in ("", "DEF"):
+                self._set(key, raw)
+        for key in _MOD_KEYS:
+            self.state[key] = 0.0
+        self.state["TRIG:SOUR"] = "IMM"
+        return None
+
+    def _data(self, header: str, args: str) -> str | None:
+        names = _BUILTIN_ARBS + (["VOLATILE"] if self._volatile else []) + self._user_arbs
+        if header == "DATA:CAT":
+            return ",".join(f'"{n}"' for n in names)
+        if header == "DATA:NVOL:CAT":
+            return ",".join(f'"{n}"' for n in self._user_arbs) or '""'
+        if header == "DATA:NVOL:FREE":
+            return f"+{4 - len(self._user_arbs)}"
+        if header in ("DATA", "DATA:DAC"):
+            self._volatile = True
+            return None
+        if header == "DATA:COPY":
+            name = args.partition(",")[0].strip().upper()
+            if not self._volatile:
+                self._error(-781, "Not enough memory to store new arb waveform")
+            elif name and name not in self._user_arbs:
+                if len(self._user_arbs) >= 4:
+                    self._error(-784, "Not enough memory")
+                else:
+                    self._user_arbs.append(name)
+            return None
+        if header == "DATA:DEL":
+            name = args.strip().upper()
+            if name in self._user_arbs:
+                self._user_arbs.remove(name)
+            elif name == "VOLATILE":
+                self._volatile = False
+            else:
+                self._error(-770, "Cannot delete a built-in or unknown arb waveform")
+            return None
+        if header == "DATA:DEL:ALL":
+            self._user_arbs.clear()
+            self._volatile = False
+            return None
+        self._error(-113, "Undefined header")
+        return None
+
+    def _memory(self, header: str, args: str) -> None:
+        try:
+            slot = int(float(args))
+        except ValueError:
+            self._error(-224, "Illegal parameter value")
+            return None
+        if header == "*SAV" and 1 <= slot <= 3:
+            self._stored[slot] = copy.deepcopy(self.state)
+        elif header == "*RCL" and 0 <= slot <= 3:
+            if slot in self._stored:
+                self.state = copy.deepcopy(self._stored[slot])
+            elif slot != 0:
+                self._error(-810, "State has not been stored")
+        elif header == "MEM:STAT:DEL" and 0 <= slot <= 3:
+            self._stored.pop(slot, None)
+        else:
+            self._error(-222, "Data out of range")
+        return None
