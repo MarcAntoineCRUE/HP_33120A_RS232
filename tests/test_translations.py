@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 from hp33120a.core import composer
+from hp33120a.gui import tour
 
 ROOT = Path(__file__).resolve().parents[1] / "hp33120a"
 LOCALES = ROOT / "i18n" / "locales"
@@ -28,9 +29,10 @@ DYNAMIC = {
     *(f"builder.choice.{c}" for c in composer.CHOICES),
     *(f"builder.preset.{k}" for k in composer.PRESETS),
     *(f"builder.limit.{c}" for c in ("order", "amplitude_low", "amplitude_high", "peak")),
+    *(f"tour.{s.key}.{part}" for s in tour.STEPS for part in ("title", "text")),
 }
 
-KEY_RE = re.compile(r'"((?:common|nav|menu|conn|serial|status|shape|modshape|preview|panel|wave|mod|trig|arb|editor|builder|sys|term|help)'
+KEY_RE = re.compile(r'"((?:common|nav|menu|conn|serial|status|shape|modshape|preview|panel|wave|mod|trig|arb|editor|builder|sys|term|help|tour)'
                     r'\.[a-z0-9_.]+)"')
 
 

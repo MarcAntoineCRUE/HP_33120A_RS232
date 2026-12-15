@@ -65,6 +65,13 @@ QLabel#badge { background: $accent_soft; color: $accent; border-radius: 10px; pa
 QLabel#error { color: $danger; }
 QLabel#warningBanner { background: $danger_soft; color: $danger; border-radius: 8px; padding: 8px 12px; }
 
+/* ---- guided tour ---- */
+QFrame#tourCard { background: $surface; border: 1px solid $accent; border-radius: 12px; }
+QFrame#tourCard QLabel { background: transparent; }
+QLabel#tourCounter { color: $accent; font-weight: 600; font-size: 9pt; }
+QLabel#tourTitle { font-size: 14pt; font-weight: 600; }
+QLabel#tourText { color: $text; }
+
 /* ---- cards ---- */
 QGroupBox { background: $surface; border: 1px solid $border; border-radius: 10px;
             margin-top: 22px; padding: 16px 14px 14px 14px; font-weight: 600; }

@@ -305,3 +305,45 @@ def test_front_panel_page_operates_the_instrument(window):
     controller.disconnect_device()
     wait_until(lambda: controller.state == "disconnected")
     assert fp.face.display().text == "DISCONNECTED"
+
+
+def test_guided_tour_walks_every_step(window):
+    """Help > Guided tour: each step shows its page, spotlights a visible area and keeps the card on screen."""
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtTest import QTest
+    from hp33120a.gui import tour
+
+    assert window.tour_action.text() == "Guided tour"
+    window.nav.setCurrentRow(window.pages.index(page(window, WaveformPage)))
+    overlay = tour.start_tour(window)
+    assert overlay.geometry() == window.rect()
+
+    for index, step in enumerate(tour.STEPS):
+        assert overlay._index == index
+        if step.page is not None:
+            assert window.stack.currentWidget() is page(window, step.page), step.key
+        if step.target is not None:
+            assert not overlay._spot.isEmpty(), step.key
+            assert window.rect().contains(overlay._spot), step.key
+        card = overlay.card.geometry()
+        assert overlay.rect().contains(card), step.key
+        spot = overlay._spot
+        if not spot.isEmpty() and spot.width() * spot.height() < window.width() * window.height() / 3:
+            hidden = card.intersected(spot)                           # a small target is (almost) never covered
+            assert hidden.width() * hidden.height() <= card.width() * card.height() * 0.15, step.key
+        assert overlay.title.text() and overlay.text.text()
+        overlay.grab()                                                # painting must not raise
+        if index < len(tour.STEPS) - 1:
+            QTest.keyClick(overlay, Qt.Key.Key_Right)
+
+    translator.set_language("fr")
+    assert overlay.next_button.text() == "Terminer" and overlay.title.text() == "Vous êtes prêt"
+    translator.set_language("en")
+
+    QTest.keyClick(overlay, Qt.Key.Key_Left)                           # back one step, then leave with Esc
+    assert overlay._index == len(tour.STEPS) - 2
+    QTest.keyClick(overlay, Qt.Key.Key_Escape)
+    assert not overlay.isVisible()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert not window.findChildren(tour.TourOverlay)
+    assert window.stack.currentWidget() is page(window, WaveformPage)  # the page shown before the tour is back

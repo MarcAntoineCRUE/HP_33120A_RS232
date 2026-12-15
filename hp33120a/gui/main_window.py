@@ -179,7 +179,11 @@ class MainWindow(QMainWindow):
         self.setup_action.triggered.connect(self._show_setup_help)
         self.about_action = QAction(self)
         self.about_action.triggered.connect(self._show_about)
+        self.tour_action = QAction(self, shortcut="F1")
+        self.tour_action.triggered.connect(self.start_tour)
+        self.help_menu.addAction(self.tour_action)
         self.help_menu.addAction(self.setup_action)
+        self.help_menu.addSeparator()
         self.help_menu.addAction(self.about_action)
 
     # ------------------------------------------------------------------ texts
@@ -197,6 +201,7 @@ class MainWindow(QMainWindow):
             action.setText(tr(f"menu.theme.{name}"))
         self.language_menu.setTitle(tr("menu.language"))
         self.help_menu.setTitle(tr("menu.help"))
+        self.tour_action.setText(tr("menu.tour"))
         self.setup_action.setText(tr("menu.setup"))
         self.about_action.setText(tr("menu.about"))
         self._on_connection_state(self.controller.state)
@@ -249,6 +254,11 @@ class MainWindow(QMainWindow):
 
     def _on_instrument_errors(self, errors) -> None:
         self.statusBar().showMessage("⚠ " + tr("status.instrument_error", error=str(errors[0])), 10000)
+
+    def start_tour(self) -> None:
+        """Help > Guided tour: spotlight each area of the application in turn."""
+        from .tour import start_tour
+        start_tour(self)
 
     def _show_setup_help(self) -> None:
         box = QMessageBox(self)

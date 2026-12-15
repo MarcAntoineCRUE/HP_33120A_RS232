@@ -63,6 +63,10 @@ If the instrument does not answer, try flow control _None_, check baud rate and 
 
 Every decimal field accepts both `,` and `.` (main keyboard or numeric keypad), whatever the Windows regional settings.
 
+**Help → Guided tour** (F1) walks through the whole application: it dims the window, spotlights one area at a time
+(connection bar, each page, menus) and explains it. The card can be dragged if it hides something. It works without an
+instrument (pick the _Simulation_ interface).
+
 After every action the app reads `SYST:ERR?` and reports instrument errors in the status bar,
 the terminal and the System page.
 
@@ -106,6 +110,7 @@ hp33120a/
     faceplate.py            painted front panel: 14-segment display, knob, keys (mouse / keyboard input)
     widgets.py              UnitSpinBox, ChoiceChips, TrCombo, StatusLed, WaveformPreview
     builder_widgets.py      signal builder: catalog, timeline, effect chain, properties panel (drag and drop)
+    tour.py                 Help > Guided tour: spotlight overlay + the list of steps (STEPS)
     theme.py                dark / light palettes + stylesheet
     settings.py             persisted preferences (QSettings)
     pages/                  one file per page (BasePage subclass)
@@ -140,6 +145,8 @@ dev.local(); dev.close()
    `nav_key` and `icon`. Register texts with `self.bind(widget, "key")`, and talk to the instrument with
    `self.run(lambda dev: dev.my_method(...), on_success=...)`.
 3. Add it to the tuple in `MainWindow._create_pages`.
+   Optionally document it in the guided tour: add a `TourStep` to `STEPS` in `gui/tour.py` and the texts
+   `tour.<key>.title` / `tour.<key>.text` (step 4 applies).
 4. Add the translation keys to **both** `en.json` and `fr.json`. `tests/test_translations.py` fails
    if a key is missing.
 
