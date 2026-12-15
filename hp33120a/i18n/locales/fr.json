@@ -437,5 +437,12 @@
   "builder.limit.order": "Le niveau haut doit être supérieur au niveau bas.",
   "builder.limit.amplitude_low": "L'amplitude {vpp} est sous le minimum de {min} sur {load}.",
   "builder.limit.amplitude_high": "L'amplitude {vpp} dépasse le maximum de {max} sur {load}.",
-  "builder.limit.peak": "La sortie atteindrait {peak} ; le maximum sur {load} est ±{max}."
+  "builder.limit.peak": "La sortie atteindrait {peak} ; le maximum sur {load} est ±{max}.",
+  "nav.panel": "Face avant",
+  "panel.title": "Face avant",
+  "panel.subtitle": "Les touches, le bouton et l'afficheur du 33120A : pilotez l'instrument à distance exactement comme sur la paillasse.",
+  "panel.hint": "Cliquez sur les touches, faites tourner ou défiler le bouton. Maintenez Offset ou une touche de fonction 2 s pour la tension continue, maintenez Shift pour LOCAL. Clavier du PC : chiffres en mode Enter Number, flèches, Entrée, Échap (Shift Cancel). L'afficheur est calculé à partir des réglages de l'instrument, car le vrai ne peut pas être relu.",
+  "panel.local": "Rendre la main (LOCAL)",
+  "panel.remote": "Reprendre le contrôle (REMOTE)",
+  "panel.power_hint": "L'interrupteur correspond au bouton Connecter de la barre du haut."
 }

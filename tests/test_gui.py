@@ -270,3 +270,38 @@ def test_decimal_comma_and_point_both_work():
         QTest.keyClick(box, Qt.Key.Key_5)
         box.interpretText()
         assert box.value() == 1.5, language
+
+
+def test_front_panel_page_operates_the_instrument(window):
+    """Keys pressed on the painted faceplate reach the instrument, and the other pages catch up."""
+    from hp33120a.core.frontpanel import Key
+    from hp33120a.gui.pages import FrontPanelPage
+
+    controller = window.controller
+    fp = page(window, FrontPanelPage)
+    assert fp.face.display().text == "DISCONNECTED"
+
+    controller.connect_device(Backend.SIMULATION, SIM_RESOURCE, SerialSettings())
+    wait_until(lambda: controller.is_connected and not controller.is_busy)
+    assert fp.face.display().text == "1.000,000,0 KHz"
+    assert "Rmt" in fp.face.display().annunciators
+
+    window.nav.setCurrentRow(window.pages.index(fp))
+    fp.face.key_pressed.emit(Key.SQUARE.value, False)                      # Square
+    for key in (Key.FREQ, Key.ENTER_NUMBER, Key.SQUARE, Key.RECALL, Key.RECALL, Key.DOWN):   # Freq 2 0 0 kHz
+        fp.face.key_pressed.emit(key.value, False)
+    wait_until(lambda: not controller.is_busy)
+    assert fp.face.display().text == "200.000,00 KHz"
+    fp.face.knob_turned.emit(1)
+    fp.face.typed.emit("escape")
+    wait_until(lambda: not controller.is_busy)
+
+    window.nav.setCurrentRow(window.pages.index(page(window, WaveformPage)))   # leaving the panel re-reads the instrument
+    wait_until(lambda: not controller.is_busy)
+    wave = page(window, WaveformPage)
+    assert wave.shape.value() == Shape.SQUARE and wave.frequency.value() > 200e3 - 1
+
+    fp.face.grab()                                                          # painting must not raise
+    controller.disconnect_device()
+    wait_until(lambda: controller.state == "disconnected")
+    assert fp.face.display().text == "DISCONNECTED"

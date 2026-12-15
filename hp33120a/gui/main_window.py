@@ -18,7 +18,10 @@ from ..core.instrument import InstrumentState
 from ..i18n import LANGUAGES, tr, translator
 from . import theme
 from .connection import ConnectionBar
-from .pages import ArbitraryPage, BasePage, BuilderPage, EditorPage, ModulationPage, SystemPage, TerminalPage, WaveformPage
+from .pages import (
+    ArbitraryPage, BasePage, BuilderPage, EditorPage, FrontPanelPage, ModulationPage, SystemPage, TerminalPage,
+    WaveformPage,
+)
 from .settings import AppSettings
 
 
@@ -73,7 +76,8 @@ class MainWindow(QMainWindow):
 
         self.pages: list[BasePage] = []
         self._create_pages()
-        self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
+        self._row = 0
+        self.nav.currentRowChanged.connect(self._on_page_changed)
         self.nav.setCurrentRow(0)
 
         self._create_status_bar()
@@ -97,8 +101,8 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ construction
     def _create_pages(self) -> None:
         """Register pages here when adding new features."""
-        for page_cls in (WaveformPage, ModulationPage, ArbitraryPage, EditorPage, BuilderPage, SystemPage,
-                         TerminalPage):
+        for page_cls in (FrontPanelPage, WaveformPage, ModulationPage, ArbitraryPage, EditorPage, BuilderPage,
+                         SystemPage, TerminalPage):
             page = page_cls(self.controller)
             page.refresh_requested.connect(self.refresh_state)
             page.status_message.connect(self.show_message)
@@ -106,6 +110,15 @@ class MainWindow(QMainWindow):
             self.stack.addWidget(page)
             self.nav.addItem(QListWidgetItem(""))
         self._page(BuilderPage).open_in_editor.connect(self._open_in_editor)
+
+    def _on_page_changed(self, row: int) -> None:
+        """Pages show their own copy of the settings: after the front panel changed the instrument, re-read it."""
+        leaving = self.pages[self._row] if 0 <= self._row < len(self.pages) else None
+        self._row = row
+        self.stack.setCurrentIndex(row)
+        if isinstance(leaving, FrontPanelPage) and leaving.dirty:
+            leaving.dirty = False
+            self.refresh_state()
 
     def _page(self, cls):
         return next(p for p in self.pages if isinstance(p, cls))
@@ -225,6 +238,7 @@ class MainWindow(QMainWindow):
         if connected:
             self.settings.backend = self.connection_bar.current_backend()
             self.settings.resource = self.connection_bar.current_resource()
+            self._page(FrontPanelPage).set_serial_settings(self.connection_bar.serial_settings)
             self.show_message(tr("status.connected"))
 
     def _on_job_failed(self, description: str, message: str) -> None:

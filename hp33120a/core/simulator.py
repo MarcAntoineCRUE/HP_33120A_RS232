@@ -8,6 +8,7 @@ checks, and an error queue.
 from __future__ import annotations
 
 import copy
+import math
 import time
 from collections import deque
 
@@ -160,10 +161,44 @@ class SimulatedTransport:
         self._error(-113, "Undefined header")
         return None
 
+    def _crest(self) -> float:
+        """Vpp / Vrms for the current function."""
+        return {"SQU": 2.0, "TRI": 2 * math.sqrt(3), "RAMP": 2 * math.sqrt(3)}.get(
+            self.state["FUNC:SHAP"], 2 * math.sqrt(2))
+
+    def _convert_amplitude(self, old: str, new: str) -> None:
+        """Changing the units keeps the output level: 2 Vpp becomes 707.1 mVrms."""
+        if old == new:
+            return
+        s = self.state
+        if old == "VPP":
+            vrms = s["VOLT"] / self._crest()
+        elif old == "VRMS":
+            vrms = s["VOLT"]
+        else:
+            vrms = math.sqrt(10 ** (s["VOLT"] / 10) * 1e-3 * 50)
+        if new == "VPP":
+            s["VOLT"] = vrms * self._crest()
+        elif new == "VRMS":
+            s["VOLT"] = vrms
+        else:
+            s["VOLT"] = 10 * math.log10(vrms * vrms / 50 / 1e-3)
+
+    def _clamp_frequency(self) -> None:
+        """A function with a lower maximum frequency pulls the frequency down (error -221)."""
+        high = {"TRI": 100e3, "RAMP": 100e3, "USER": 5e6}.get(self.state["FUNC:SHAP"], 15e6)
+        if self.state["FREQ"] > high:
+            self.state["FREQ"] = high
+            self._error(-221, "Settings conflict")
+
     def _set(self, key: str, args: str) -> None:
         text = args.upper()
+        if key == "VOLT:UNIT" and text in ("VPP", "VRMS", "DBM"):
+            self._convert_amplitude(self.state["VOLT:UNIT"], text)
         if key in _TEXT_KEYS:
             self.state[key] = text
+            if key == "FUNC:SHAP":
+                self._clamp_frequency()
             return
         if key in _BOOL_KEYS:
             if text not in ("ON", "OFF", "1", "0"):

@@ -30,7 +30,7 @@ DYNAMIC = {
     *(f"builder.limit.{c}" for c in ("order", "amplitude_low", "amplitude_high", "peak")),
 }
 
-KEY_RE = re.compile(r'"((?:common|nav|menu|conn|serial|status|shape|modshape|preview|wave|mod|trig|arb|editor|builder|sys|term|help)'
+KEY_RE = re.compile(r'"((?:common|nav|menu|conn|serial|status|shape|modshape|preview|panel|wave|mod|trig|arb|editor|builder|sys|term|help)'
                     r'\.[a-z0-9_.]+)"')
 
 
