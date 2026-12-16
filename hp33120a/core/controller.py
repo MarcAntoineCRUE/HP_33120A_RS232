@@ -42,8 +42,16 @@ class _Job:
     needs_device: bool = True
 
 
+DTR_DSR_HINT = (
+    "Hint: the 33120A needs the DTR/DSR lines. Many USB-to-serial adapters and cables do not wire "
+    "them: try flow control 'None' (⚙), and check that the cable is a null-modem."
+)
+
+
 def describe_exception(exc: Exception) -> str:
-    if getattr(exc, "error_code", None) == VI_ERROR_TMO or isinstance(exc, TimeoutError):
+    if getattr(exc, "error_code", None) == VI_ERROR_TMO or isinstance(
+        exc, TimeoutError
+    ):
         return f"Timeout — {exc}"
     return str(exc) or exc.__class__.__name__
 
@@ -71,16 +79,16 @@ class InstrumentController(QObject):
     STATE_CONNECTED = "connected"
 
     connection_state_changed = Signal(str)
-    identified = Signal(object)            # IdnInfo
+    identified = Signal(object)  # IdnInfo
     busy_changed = Signal(bool)
-    traffic = Signal(str, str)             # kind (tx, rx, info, warning, error), text
-    job_failed = Signal(str, str)          # description, message
-    instrument_errors = Signal(list)       # list[InstrumentErrorEntry]
+    traffic = Signal(str, str)  # kind (tx, rx, info, warning, error), text
+    job_failed = Signal(str, str)  # description, message
+    instrument_errors = Signal(list)  # list[InstrumentErrorEntry]
     _job_done = Signal(object, object, object, object)
 
     def __init__(self, parent: QObject | None = None):
         super().__init__(parent)
-        self._device: HP33120A | None = None   # touched only by the worker thread
+        self._device: HP33120A | None = None  # touched only by the worker thread
         self._state = self.STATE_DISCONNECTED
         self._pending = 0
         self._job_done.connect(self._on_job_done)
@@ -101,27 +109,37 @@ class InstrumentController(QObject):
         return self._pending > 0
 
     # ------------------------------------------------------------------ public API
-    def submit(self, fn: Callable[[HP33120A], Any],
-               on_success: Callable[[Any], None] | None = None,
-               description: str = "",
-               check_errors: bool = True,
-               on_error: Callable[[Exception], None] | None = None) -> None:
+    def submit(
+        self,
+        fn: Callable[[HP33120A], Any],
+        on_success: Callable[[Any], None] | None = None,
+        description: str = "",
+        check_errors: bool = True,
+        on_error: Callable[[Exception], None] | None = None,
+    ) -> None:
         """Queue ``fn(device)``. Callbacks run in the GUI thread."""
         if not self.is_connected:
             self.job_failed.emit(description, "Not connected")
             return
         self._enqueue(_Job(fn, on_success, on_error, description, check_errors, True))
 
-    def connect_device(self, backend: Backend, resource: str, settings: SerialSettings) -> None:
+    def connect_device(
+        self, backend: Backend, resource: str, settings: SerialSettings
+    ) -> None:
         if self._state != self.STATE_DISCONNECTED:
             return
         self._set_state(self.STATE_CONNECTING)
-        self.traffic.emit("info", f"Opening {resource} [{backend.value}] "
-                                  f"{settings.baud_rate} baud, {settings.parity}/{settings.data_bits}, "
-                                  f"{settings.stop_bits} stop, flow {settings.flow_control}")
+        self.traffic.emit(
+            "info",
+            f"Opening {resource} [{backend.value}] "
+            f"{settings.baud_rate} baud, {settings.parity}/{settings.data_bits}, "
+            f"{settings.stop_bits} stop, flow {settings.flow_control}",
+        )
 
         def do_connect() -> IdnInfo:
-            transport = LoggingTransport(open_transport(backend, resource, settings), self._emit_traffic)
+            transport = LoggingTransport(
+                open_transport(backend, resource, settings), self._emit_traffic
+            )
             device = HP33120A(transport)
             try:
                 idn = device.initialize()
@@ -131,8 +149,21 @@ class InstrumentController(QObject):
             self._device = device
             return idn
 
-        self._enqueue(_Job(do_connect, self._on_connected, self._on_connect_failed,
-                           "Connect", check_errors=False, needs_device=False))
+        def on_failed(exc: Exception) -> None:
+            self._on_connect_failed(exc)
+            if backend == Backend.SERIAL and settings.flow_control == "dtr_dsr":
+                self.traffic.emit("info", DTR_DSR_HINT)
+
+        self._enqueue(
+            _Job(
+                do_connect,
+                self._on_connected,
+                on_failed,
+                "Connect",
+                check_errors=False,
+                needs_device=False,
+            )
+        )
 
     def disconnect_device(self) -> None:
         if self._state == self.STATE_DISCONNECTED:
@@ -152,8 +183,16 @@ class InstrumentController(QObject):
         def done(*_args: object) -> None:
             self._set_state(self.STATE_DISCONNECTED)
 
-        self._enqueue(_Job(do_disconnect, done, done, "Disconnect",
-                           check_errors=False, needs_device=False))
+        self._enqueue(
+            _Job(
+                do_disconnect,
+                done,
+                done,
+                "Disconnect",
+                check_errors=False,
+                needs_device=False,
+            )
+        )
 
     def shutdown(self, timeout_ms: int = 4000) -> None:
         """Close the instrument and stop the worker (call on application exit)."""
@@ -199,8 +238,13 @@ class InstrumentController(QObject):
                 error = error or exc
         self._job_done.emit(job, result, error, errors)
 
-    def _on_job_done(self, job: _Job, result: Any, error: Exception | None,
-                     errors: list[InstrumentErrorEntry]) -> None:
+    def _on_job_done(
+        self,
+        job: _Job,
+        result: Any,
+        error: Exception | None,
+        errors: list[InstrumentErrorEntry],
+    ) -> None:
         """Runs in the GUI thread."""
         self._pending -= 1
         if self._pending == 0:

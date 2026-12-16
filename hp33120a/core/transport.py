@@ -31,8 +31,29 @@ log = logging.getLogger(__name__)
 
 SIM_RESOURCE = "SIM::HP33120A::INSTR"
 
-# Words in the Windows port description that identify the ATEN UC232A (Prolific chip).
-ADAPTER_HINTS = ("aten", "uc232", "prolific", "pl2303")
+# Words in the port description / manufacturer / hardware id that identify a USB-to-serial
+# adapter: the ATEN UC232A (Prolific PL2303) and the common FTDI, WCH CH340 and Silicon Labs CP210x chips.
+ADAPTER_HINTS = (
+    "aten",
+    "uc232",
+    "prolific",
+    "pl2303",
+    "ftdi",
+    "ft232",
+    "ft231",
+    "ft2232",
+    "ch340",
+    "ch341",
+    "wch",
+    "cp210",
+    "silicon lab",
+    "cp21",
+    "usb serial",
+    "usb-serial",
+    "usb to uart",
+    "usb-to-serial",
+    "usb to serial",
+)
 
 
 class Backend(StrEnum):
@@ -78,9 +99,9 @@ class SerialSettings:
 
 @dataclass(frozen=True)
 class PortInfo:
-    resource: str      # COM3 (direct serial) or ASRL3::INSTR (VISA)
-    label: str         # human readable text shown in the GUI
-    is_adapter: bool = False  # looks like the ATEN UC232A
+    resource: str  # COM3 (direct serial) or ASRL3::INSTR (VISA)
+    label: str  # human readable text shown in the GUI
+    is_adapter: bool = False  # USB-to-serial adapter (any chipset)
 
 
 class Transport(Protocol):
@@ -110,10 +131,19 @@ class SerialTransport:
         self._serial = serial.serial_for_url(
             port,
             baudrate=int(settings.baud_rate),
-            bytesize=serial.EIGHTBITS if int(settings.data_bits) == 8 else serial.SEVENBITS,
-            parity={"none": serial.PARITY_NONE, "even": serial.PARITY_EVEN,
-                    "odd": serial.PARITY_ODD}[settings.parity],
-            stopbits=serial.STOPBITS_TWO if int(settings.stop_bits) == 2 else serial.STOPBITS_ONE,
+            bytesize=(
+                serial.EIGHTBITS if int(settings.data_bits) == 8 else serial.SEVENBITS
+            ),
+            parity={
+                "none": serial.PARITY_NONE,
+                "even": serial.PARITY_EVEN,
+                "odd": serial.PARITY_ODD,
+            }[settings.parity],
+            stopbits=(
+                serial.STOPBITS_TWO
+                if int(settings.stop_bits) == 2
+                else serial.STOPBITS_ONE
+            ),
             timeout=timeout_s,
             write_timeout=timeout_s,
             xonxoff=settings.flow_control == "xon_xoff",
@@ -121,7 +151,9 @@ class SerialTransport:
             dsrdtr=settings.flow_control == "dtr_dsr",
         )
         if settings.flow_control != "dtr_dsr":
-            self._serial.dtr = True  # the 33120A only talks while its DSR input is asserted
+            self._serial.dtr = (
+                True  # the 33120A only talks while its DSR input is asserted
+            )
         self.description = f"{port} (pyserial)"
 
     @contextmanager
@@ -203,8 +235,12 @@ class VisaTransport:
                 }[settings.flow_control]
                 try:
                     inst.flow_control = flow
-                except Exception as exc:  # pylint: disable=broad-exception-caught  # some backends refuse some modes
-                    log.warning("Flow control %s not supported: %s", settings.flow_control, exc)
+                except (
+                    Exception
+                ) as exc:  # pylint: disable=broad-exception-caught  # some backends refuse some modes
+                    log.warning(
+                        "Flow control %s not supported: %s", settings.flow_control, exc
+                    )
                 inst.end_input = constants.SerialTermination.termination_char
         except Exception:
             self._rm.close()
@@ -301,8 +337,22 @@ def _natural_key(text: str):
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", text)]
 
 
+def is_usb_adapter(
+    description: str | None, manufacturer: str | None, hwid: str | None, vid: int | None
+) -> bool:
+    """True when a COM port is a USB-to-serial adapter, whatever its chipset.
+
+    A USB vendor id is the reliable sign (onboard COM1 and Bluetooth ports have none); the name
+    hints cover drivers that hide it.
+    """
+    if vid is not None:
+        return True
+    text = f"{description or ''} {manufacturer or ''} {hwid or ''}".lower()
+    return any(h in text for h in ADAPTER_HINTS)
+
+
 def discover_ports(backend: Backend) -> list[PortInfo]:
-    """List serial ports usable with the selected backend, UC232A adapters first."""
+    """List serial ports usable with the selected backend, USB adapters first."""
     if backend == Backend.SIMULATION:
         return [PortInfo(SIM_RESOURCE, "Simulated HP 33120A", False)]
 
@@ -320,18 +370,21 @@ def discover_ports(backend: Backend) -> list[PortInfo]:
                 resource = f"ASRL{match.group(1)}::INSTR"
             else:
                 resource = f"ASRL{p.device}::INSTR"
-            text = f"{p.description} {p.manufacturer or ''} {p.hwid}".lower()
-            is_adapter = any(h in text for h in ADAPTER_HINTS)
+            is_adapter = is_usb_adapter(p.description, p.manufacturer, p.hwid, p.vid)
             description = p.description or ""
             if p.device not in description:
                 description = f"{description} ({p.device})"
-            ports[resource] = PortInfo(resource, f"{p.device} — {description}", is_adapter)
+            ports[resource] = PortInfo(
+                resource, f"{p.device} — {description}", is_adapter
+            )
     except Exception as exc:  # pylint: disable=broad-exception-caught
         log.debug("pyserial port listing failed: %s", exc)
 
     # 2) Whatever the VISA library itself reports (aliases, ports pyserial missed)
     if backend not in VISA_LIBRARY:
-        return sorted(ports.values(), key=lambda p: (not p.is_adapter, _natural_key(p.resource)))
+        return sorted(
+            ports.values(), key=lambda p: (not p.is_adapter, _natural_key(p.resource))
+        )
     try:
         import pyvisa
 
@@ -345,10 +398,14 @@ def discover_ports(backend: Backend) -> list[PortInfo]:
     except Exception as exc:  # pylint: disable=broad-exception-caught
         log.debug("VISA resource listing failed: %s", exc)
 
-    return sorted(ports.values(), key=lambda p: (not p.is_adapter, _natural_key(p.resource)))
+    return sorted(
+        ports.values(), key=lambda p: (not p.is_adapter, _natural_key(p.resource))
+    )
 
 
-def open_transport(backend: Backend, resource: str, settings: SerialSettings) -> Transport:
+def open_transport(
+    backend: Backend, resource: str, settings: SerialSettings
+) -> Transport:
     if backend == Backend.SIMULATION:
         from .simulator import SimulatedTransport
 

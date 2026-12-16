@@ -1,7 +1,7 @@
 # HP 33120A Controller
 
 A desktop GUI (PySide6 / Qt 6.12) that controls an **HP / Agilent 33120A** function generator over
-**RS-232**, through an **ATEN UC232A** USB-to-serial adapter. The COM port is driven directly
+**RS-232**, through a USB-to-serial adapter (tested with the **ATEN UC232A**; any adapter that appears as a `COMx` port works: FTDI, CH340, CP210x, …). The COM port is driven directly
 (no VISA installation needed); NI-VISA can be used instead when it is installed.
 The interface is available in English and French (switch live from _View → Language_), with
 dark and light themes.
@@ -47,11 +47,11 @@ py -3 -m venv .venv
 In VS Code, use the **HP 33120A Controller** launch configuration (F5).
 
 1. **Interface**: _Direct serial_ (default, nothing to install), _NI-VISA_ (if installed) or _Simulation_ (no hardware).
-2. **Port**: the UC232A is marked with ★. You can also type a port name (`COM3`) or, with NI-VISA, a resource (`ASRL3::INSTR`).
+2. **Port**: USB-to-serial adapters are marked with ★. You can also type a port name (`COM3`) or, with NI-VISA, a resource (`ASRL3::INSTR`).
 3. **⚙**: serial settings. The defaults match the 33120A: 9600 baud, 8N, 2 stop bits, DTR/DSR.
 4. **Connect**: the app sends `SYST:REM`, `*CLS` and `*IDN?`, then reads the full instrument state.
 
-If the instrument does not answer, try flow control _None_, check baud rate and parity, and watch the
+If the instrument does not answer, try flow control _None_ (many cheap adapters do not wire DTR/DSR), check baud rate and parity, and watch the
 **SCPI terminal** page, which logs every line sent (→) and received (←).
 
 ## 4. Features (first bricks)
@@ -246,10 +246,10 @@ one before installing the other.
 
 The application writes two things outside its install folder, in the profile of the user who runs it:
 
-| What                                                           | Where                                                                                  |
-| -------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| Preferences (language, theme, connection, serial settings)     | registry `HKEY_CURRENT_USER\Software\HP33120A-Controller`                              |
-| Window position, size and screen; model library (`models\*.hpsig`) | `%APPDATA%\HP33120A-Controller\HP 33120A Controller\` (`window.json`, `models\`)    |
+| What                                                               | Where                                                                            |
+| ------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
+| Preferences (language, theme, connection, serial settings)         | registry `HKEY_CURRENT_USER\Software\HP33120A-Controller`                        |
+| Window position, size and screen; model library (`models\*.hpsig`) | `%APPDATA%\HP33120A-Controller\HP 33120A Controller\` (`window.json`, `models\`) |
 
 Both uninstallers (Inno Setup `.exe` and MSI) show a prompt that offers to delete them: **kept by default**, so that
 reinstalling or upgrading keeps your settings and models. An upgrade never deletes them. Only the data of the user running
