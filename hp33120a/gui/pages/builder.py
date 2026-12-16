@@ -6,27 +6,37 @@ settings. The result is previewed live, saved as a ``.hpsig`` project, exported 
 opened in the waveform editor or sent to the instrument. Works with no instrument connected.
 """
 
+# pylint: disable=no-member
+# (E1101 is a false positive here: Pylint cannot see ``connect`` / ``emit`` on PySide6 signals.)
+
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import QRegularExpression, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QRegularExpressionValidator, QShortcut
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+    QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QLineEdit,
     QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from ...core import composer as cp
 from ...core import waveform as wf
+from ...core.controller import InstrumentController
 from ...core.instrument import Limits, Shape
 from ...i18n import tr
-from ..builder_widgets import CatalogPanel, EffectsList, PropertiesPanel, TimelineWidget
+from ..builder_widgets import CatalogPanel, EffectsList, PropertiesPanel, TimelineWidget, named_label
 from ..widgets import FREQ_UNITS, VOLT_UNITS, ChoiceChips, TrCombo, UnitSpinBox, WaveformCanvas, format_si
 from .base import BasePage
 from .editor import send_waveform
 
 UNDO_LIMIT = 100
+KEY_MODEL_SAVE = "builder.model_save"
+KEY_MODEL_DELETE = "builder.model_delete"
+KEY_OPEN = "editor.open"
+KEY_EXPORT = "builder.export"
+KEY_OFFLINE = "editor.offline"
 
 
 class BuilderPage(BasePage):
@@ -38,12 +48,12 @@ class BuilderPage(BasePage):
 
     open_in_editor = Signal(object)   # ArbWaveform
 
-    def __init__(self, controller, parent: QWidget | None = None):
+    def __init__(self, controller: InstrumentController, parent: QWidget | None = None):
         super().__init__(controller, parent)
         self.comp = cp.PRESETS["burst"]()
         self._selected: int | None = None
-        self._undo: list[dict] = []
-        self._redo: list[dict] = []
+        self._undo: list[dict[str, Any]] = []
+        self._redo: list[dict[str, Any]] = []
         self._undo_key: str | None = None
         self._path: Path | None = None
         self._dirty = False
@@ -60,7 +70,7 @@ class BuilderPage(BasePage):
         self.canvas.set_editable(False)
         self.canvas.setMinimumHeight(200)
         self.content_layout.addWidget(self.canvas)
-        self.info = QLabel(objectName="dim")
+        self.info = named_label("dim")
         self.info.setWordWrap(True)
         self.content_layout.addWidget(self.info)
 
@@ -133,8 +143,8 @@ class BuilderPage(BasePage):
         self.model_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.model_combo.setMinimumContentsLength(16)
         self.model_load_button = self.bind(QPushButton(), "builder.model_load")
-        self.model_save_button = self.bind(QPushButton(), "builder.model_save")
-        self.model_delete_button = self.bind(QPushButton(), "builder.model_delete")
+        self.model_save_button = self.bind(QPushButton(), KEY_MODEL_SAVE)
+        self.model_delete_button = self.bind(QPushButton(), KEY_MODEL_DELETE)
         row.addWidget(self.label("builder.models"))
         row.addWidget(self.model_combo)
         for button in (self.model_load_button, self.model_save_button, self.model_delete_button):
@@ -152,7 +162,7 @@ class BuilderPage(BasePage):
         layout = QVBoxLayout(card)
         self.catalog = CatalogPanel()
         layout.addWidget(self.catalog, 1)
-        hint = self.bind(QLabel(objectName="hint"), "builder.catalog_hint")
+        hint = self.bind(named_label("hint"), "builder.catalog_hint")
         hint.setWordWrap(True)
         layout.addWidget(hint)
         self.catalog.activated_kind.connect(self._on_catalog_activated)
@@ -163,7 +173,7 @@ class BuilderPage(BasePage):
         layout = QVBoxLayout(card)
         self.timeline = TimelineWidget()
         layout.addWidget(self.timeline)
-        hint = self.bind(QLabel(objectName="hint"), "builder.timeline_hint")
+        hint = self.bind(named_label("hint"), "builder.timeline_hint")
         hint.setWordWrap(True)
         layout.addWidget(hint)
         t = self.timeline
@@ -172,16 +182,22 @@ class BuilderPage(BasePage):
         t.effect_dropped.connect(self._on_effect_dropped_on_block)
         t.segment_moved.connect(self._on_moved)
         t.action_requested.connect(self.do_action)
-        t.about_to_change.connect(lambda: self._checkpoint())
-        t.changed.connect(lambda: self._changed(structure=False))
+        t.about_to_change.connect(self._on_timeline_about_to_change)
+        t.changed.connect(self._on_timeline_changed)
         return card
+
+    def _on_timeline_about_to_change(self) -> None:
+        self._checkpoint()
+
+    def _on_timeline_changed(self) -> None:
+        self._changed(structure=False)
 
     def _build_effects(self) -> QWidget:
         card = self.card("builder.effects")
         layout = QVBoxLayout(card)
         self.effects_list = EffectsList()
         layout.addWidget(self.effects_list, 1)
-        hint = self.bind(QLabel(objectName="hint"), "builder.effects_hint")
+        hint = self.bind(named_label("hint"), "builder.effects_hint")
         hint.setWordWrap(True)
         layout.addWidget(hint)
         e = self.effects_list
@@ -221,7 +237,7 @@ class BuilderPage(BasePage):
         self.add_row(form, "editor.frequency", self.frequency)
         self.load = TrCombo([(cp.LOAD_50, "wave.load.50"), (cp.LOAD_HIGH_Z, "wave.load.highz")])
         self.add_row(form, "wave.load", self.load)
-        load_hint = self.bind(QLabel(objectName="hint"), "builder.load_hint")
+        load_hint = self.bind(named_label("hint"), "builder.load_hint")
         load_hint.setWordWrap(True)
         form.addRow(load_hint)
         self.range_mode = ChoiceChips()
@@ -237,9 +253,9 @@ class BuilderPage(BasePage):
         self.add_row(form, "editor.amplitude", self.amplitude)
         self.offset = UnitSpinBox(VOLT_UNITS, -10.0, 10.0, 0.0, decimals=4, auto_unit=False, default_unit="V")
         self.add_row(form, "editor.offset", self.offset)
-        self.range_info = QLabel(objectName="dim")
+        self.range_info = named_label("dim")
         form.addRow(self.range_info)
-        self.range_error = QLabel(objectName="error")
+        self.range_error = named_label("error")
         self.range_error.setWordWrap(True)
         form.addRow(self.range_error)
         self.description = QLineEdit()
@@ -259,14 +275,14 @@ class BuilderPage(BasePage):
     def _build_file(self) -> QWidget:
         card = self.card("editor.file")
         layout = QVBoxLayout(card)
-        self.file_label = QLabel(objectName="dim")
+        self.file_label = named_label("dim")
         self.file_label.setWordWrap(True)
         layout.addWidget(self.file_label)
         grid = QGridLayout()
-        self.open_button = self.bind(QPushButton(), "editor.open")
+        self.open_button = self.bind(QPushButton(), KEY_OPEN)
         self.save_button = self.bind(QPushButton(), "editor.save")
         self.save_as_button = self.bind(QPushButton(), "editor.save_as")
-        self.export_button = self.bind(QPushButton(), "builder.export")
+        self.export_button = self.bind(QPushButton(), KEY_EXPORT)
         self.to_editor_button = self.bind(QPushButton(), "builder.to_editor")
         grid.addWidget(self.open_button, 0, 0)
         grid.addWidget(self.save_button, 0, 1)
@@ -279,8 +295,11 @@ class BuilderPage(BasePage):
         self.save_button.clicked.connect(self.save)
         self.save_as_button.clicked.connect(self.save_as)
         self.export_button.clicked.connect(self.export_points)
-        self.to_editor_button.clicked.connect(lambda: self.open_in_editor.emit(self.comp.to_waveform()))
+        self.to_editor_button.clicked.connect(self._on_to_editor)
         return card
+
+    def _on_to_editor(self) -> None:
+        self.open_in_editor.emit(self.comp.to_waveform())
 
     def _build_instrument(self) -> QWidget:
         card = self.card("editor.instrument")
@@ -291,7 +310,7 @@ class BuilderPage(BasePage):
         self.output_now.setChecked(True)
         layout.addWidget(self.store)
         layout.addWidget(self.output_now)
-        self.offline_hint = QLabel(objectName="hint")
+        self.offline_hint = named_label("hint")
         self.offline_hint.setWordWrap(True)
         layout.addWidget(self.offline_hint)
         self.send_button = self.bind(QPushButton(), "editor.send")
@@ -367,10 +386,11 @@ class BuilderPage(BasePage):
         if block is None:
             return None
         if block.category == cp.SIGNAL:
-            return cp.SIGNAL, self.comp.segment_index(uid)
+            index = self.comp.segment_index(uid)
+            return None if index is None else (cp.SIGNAL, index)
         return cp.EFFECT, self.comp.effects.index(block)
 
-    def _restore(self, data: dict, position: tuple[str, int] | None) -> None:
+    def _restore(self, data: dict[str, Any], position: tuple[str, int] | None) -> None:
         comp = cp.Composition.from_dict(data)
         selected = None
         if position is not None:
@@ -414,7 +434,7 @@ class BuilderPage(BasePage):
     def _on_signal_dropped(self, kind: str, index: int) -> None:
         self.add_signal(kind, index)
 
-    def _on_effect_dropped_on_block(self, kind: str, target) -> None:
+    def _on_effect_dropped_on_block(self, kind: str, target: int | None) -> None:
         self.add_effect(kind, target)
 
     def _on_effect_dropped_in_chain(self, kind: str, index: int) -> None:
@@ -434,7 +454,7 @@ class BuilderPage(BasePage):
         self._selected = uid
         self._changed()
 
-    def _on_param(self, uid: int, name: str, value) -> None:
+    def _on_param(self, uid: int, name: str, value: Any) -> None:
         block = self.comp.find(uid)
         if block is None:
             return
@@ -443,7 +463,7 @@ class BuilderPage(BasePage):
         self._changed(structure=False)
         self._update_highlight()
 
-    def _on_target(self, uid: int, target) -> None:
+    def _on_target(self, uid: int, target: int | None) -> None:
         block = self.comp.find(uid)
         if block is None or block.target == target:
             return
@@ -463,13 +483,16 @@ class BuilderPage(BasePage):
         elif action == "duplicate":
             copy_ = self.comp.duplicate(uid)
             self._selected = copy_.uid if copy_ else uid
-        elif action in ("left", "up"):
-            position = self._position_of(uid)[1]
-            self.comp.move(uid, max(position - 1, 0))
-        elif action in ("right", "down"):
-            position = self._position_of(uid)[1]
-            self.comp.move(uid, position + 2)
+        elif action in ("left", "up", "right", "down"):
+            self._step(uid, -1 if action in ("left", "up") else 1)
         self._changed()
+
+    def _step(self, uid: int, direction: int) -> None:
+        """Move a block one place earlier (-1) or later (+1)."""
+        where = self._position_of(uid)
+        if where is not None:
+            # a drop position counts in the list before the move, so "later" is two places on
+            self.comp.move(uid, max(where[1] - 1, 0) if direction < 0 else where[1] + 2)
 
     def clear(self) -> None:
         if not self.comp.segments and not self.comp.effects:
@@ -481,7 +504,7 @@ class BuilderPage(BasePage):
 
     def load_preset(self) -> None:
         self._checkpoint()
-        preset = cp.PRESETS[self.preset.value()]()
+        preset = cp.PRESETS[str(self.preset.value())]()
         self._set_composition(preset)
         self._mark_dirty()
         self.status_message.emit(tr("builder.example_loaded", name=self.preset.currentText()))
@@ -510,19 +533,19 @@ class BuilderPage(BasePage):
     def save_model(self) -> bool:
         """Ask for a name and keep the current composition in the library."""
         default = self._selected_model() or self.comp.name
-        text, ok = QInputDialog.getText(self, tr("builder.model_save"), tr("builder.model_name_prompt"),
+        text, ok = QInputDialog.getText(self, tr(KEY_MODEL_SAVE), tr("builder.model_name_prompt"),
                                         QLineEdit.EchoMode.Normal, default)
         return ok and self.save_model_as(text)
 
     def save_model_as(self, text: str, overwrite: bool | None = None) -> bool:
         name = cp.model_name(text)
         if not name:
-            QMessageBox.warning(self, tr("builder.model_save"), tr("builder.model_bad_name"))
+            QMessageBox.warning(self, tr(KEY_MODEL_SAVE), tr("builder.model_bad_name"))
             return False
         if cp.model_file(self.models_dir, name).exists():
             if overwrite is None:
                 overwrite = QMessageBox.question(
-                    self, tr("builder.model_save"), tr("builder.model_overwrite", name=name),
+                    self, tr(KEY_MODEL_SAVE), tr("builder.model_overwrite", name=name),
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                     QMessageBox.StandardButton.Cancel) == QMessageBox.StandardButton.Yes
             if not overwrite:
@@ -530,7 +553,7 @@ class BuilderPage(BasePage):
         try:
             cp.save_model(self.comp, name, self.models_dir)
         except OSError as exc:
-            QMessageBox.warning(self, tr("builder.model_save"), str(exc))
+            QMessageBox.warning(self, tr(KEY_MODEL_SAVE), str(exc))
             return False
         self.refresh_models(select=name)
         self.status_message.emit(tr("builder.model_saved", name=name))
@@ -559,14 +582,14 @@ class BuilderPage(BasePage):
         if not name:
             return False
         if confirm and QMessageBox.question(
-                self, tr("builder.model_delete"), tr("builder.model_delete_confirm", name=name),
+                self, tr(KEY_MODEL_DELETE), tr("builder.model_delete_confirm", name=name),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
             return False
         try:
             cp.delete_model(self.models_dir, name)
         except OSError as exc:
-            QMessageBox.warning(self, tr("builder.model_delete"), str(exc))
+            QMessageBox.warning(self, tr(KEY_MODEL_DELETE), str(exc))
             return False
         self.refresh_models()
         self.status_message.emit(tr("builder.model_deleted", name=name))
@@ -577,18 +600,18 @@ class BuilderPage(BasePage):
         self.comp.points = value
         self._changed(structure=False)
 
-    def _on_output_changed(self, *_args) -> None:
+    def _on_output_changed(self, *_args: object) -> None:
         self.comp.name = self.name.text()
         self.comp.description = self.description.text()
         self.comp.frequency = self.frequency.value()
-        self.comp.load = self.load.value()
+        self.comp.load = float(self.load.value())
         self._mark_dirty()
         self._update_range_feedback()
         self._update_send_enabled()
         self.props.set_output(self.comp.amplitude, self.comp.offset, self.comp.level_unit)
         self._render_timer.start()
 
-    def _on_levels_changed(self, *_args) -> None:
+    def _on_levels_changed(self, *_args: object) -> None:
         """Low / high level edited: derive amplitude and offset (only while high > low)."""
         low, high = self.low.value(), self.high.value()
         if high > low:
@@ -599,7 +622,7 @@ class BuilderPage(BasePage):
                 widget.blockSignals(False)
         self._on_output_changed()
 
-    def _on_amplitude_changed(self, *_args) -> None:
+    def _on_amplitude_changed(self, *_args: object) -> None:
         self.comp.amplitude, self.comp.offset = self.amplitude.value(), self.offset.value()
         low, high = cp.amplitude_to_levels(self.comp.amplitude, self.comp.offset)
         for widget, value in ((self.low, low), (self.high, high)):
@@ -629,11 +652,11 @@ class BuilderPage(BasePage):
         if self.comp.range_mode == cp.RANGE_LEVELS and self.high.value() <= self.low.value():
             return [tr("builder.limit.order")]
         load = tr("wave.load.highz" if self.comp.load == cp.LOAD_HIGH_Z else "wave.load.50")
-        texts = []
+        texts: list[str] = []
         for code, values in cp.output_problems(self.comp.amplitude, self.comp.offset, self.comp.load):
-            values = {k: format_si(v, "Vpp" if k in ("vpp", "min", "max") and code != "peak" else "V", 4)
-                      for k, v in values.items()}
-            texts.append(tr(f"builder.limit.{code}", load=load, **values))
+            shown = {k: format_si(v, "Vpp" if k in ("vpp", "min", "max") and code != "peak" else "V", 4)
+                     for k, v in values.items()}
+            texts.append(tr(f"builder.limit.{code}", load=load, **shown))
         return texts
 
     def _update_range_feedback(self) -> None:
@@ -669,18 +692,24 @@ class BuilderPage(BasePage):
         if block is None:
             self.canvas.set_highlight(None)
         elif block.category == cp.SIGNAL:
-            self.canvas.set_highlight(self.comp.fractions()[self.comp.segment_index(block.uid)])
+            self.canvas.set_highlight(self._share_of(block))
         else:
             a, b = self.comp.region(block)
             self.canvas.set_highlight((a / self.comp.points, b / self.comp.points))
+
+    def _share_of(self, block: cp.Block) -> tuple[float, float] | None:
+        """(start, end) of a signal block as fractions of the period."""
+        index = self.comp.segment_index(block.uid)
+        return None if index is None else self.comp.fractions()[index]
 
     def _update_block_info(self) -> None:
         block = self.comp.find(self._selected)
         if block is None:
             return
         period = 1.0 / self.comp.frequency
-        if block.category == cp.SIGNAL:
-            start, end = self.comp.fractions()[self.comp.segment_index(block.uid)]
+        share = self._share_of(block)
+        if block.category == cp.SIGNAL and share is not None:
+            start, end = share
             a, b = self.comp.spans()[block.uid]
             self.props.set_info(tr("builder.block_info", share=f"{100 * (end - start):.3g}",
                                    time=format_si((end - start) * period, "s", 4), count=b - a))
@@ -713,18 +742,18 @@ class BuilderPage(BasePage):
         self._update_undo_buttons()
         self.refresh_models()
         self._render()
-        self.offline_hint.setText("" if self._connected else tr("editor.offline"))
+        self.offline_hint.setText("" if self._connected else tr(KEY_OFFLINE))
 
     def _update_send_enabled(self) -> None:
         ok = wf.is_valid_name(self.name.text()) or not self.store.isChecked()
         problems = self.range_problems()
         self.send_button.setEnabled(self._connected and ok and not problems)
-        self.send_button.setToolTip(tr("editor.offline") if not self._connected else "\n".join(problems))
+        self.send_button.setToolTip(tr(KEY_OFFLINE) if not self._connected else "\n".join(problems))
 
     def set_connected(self, connected: bool) -> None:
         super().set_connected(connected)
         self._connected = connected
-        self.offline_hint.setText("" if connected else tr("editor.offline"))
+        self.offline_hint.setText("" if connected else tr(KEY_OFFLINE))
         self._update_send_enabled()
 
     # ------------------------------------------------------------------ files
@@ -743,7 +772,7 @@ class BuilderPage(BasePage):
     def open_file(self) -> None:
         if not self.confirm_discard():
             return
-        path, _ = QFileDialog.getOpenFileName(self, tr("editor.open"), self._last_dir, self._filter())
+        path, _ = QFileDialog.getOpenFileName(self, tr(KEY_OPEN), self._last_dir, self._filter())
         if path:
             self.load_path(path)
 
@@ -751,7 +780,7 @@ class BuilderPage(BasePage):
         try:
             comp = cp.load_composition(path)
         except cp.SignalFileError as exc:
-            QMessageBox.warning(self, tr("editor.open"), str(exc))
+            QMessageBox.warning(self, tr(KEY_OPEN), str(exc))
             return False
         self._path = Path(path)
         self._last_dir = str(self._path.parent)
@@ -795,7 +824,7 @@ class BuilderPage(BasePage):
         """Save the rendered points as a waveform file (.hpwf) or a CSV, for the editor or other tools."""
         suggested = str(Path(self._last_dir) / ((self.comp.name or "signal") + wf.FILE_SUFFIX))
         filters = f"{tr('editor.filter')} (*{wf.FILE_SUFFIX});;CSV (*.csv)"
-        path, _ = QFileDialog.getSaveFileName(self, tr("builder.export"), suggested, filters)
+        path, _ = QFileDialog.getSaveFileName(self, tr(KEY_EXPORT), suggested, filters)
         if not path:
             return
         if not Path(path).suffix:
@@ -806,7 +835,7 @@ class BuilderPage(BasePage):
         try:
             wf.save_waveform(self.comp.to_waveform(), path)
         except (wf.WaveformFileError, OSError) as exc:
-            QMessageBox.warning(self, tr("builder.export"), str(exc))
+            QMessageBox.warning(self, tr(KEY_EXPORT), str(exc))
             return False
         self._last_dir = str(path.parent)
         self.status_message.emit(tr("builder.exported", name=path.name))

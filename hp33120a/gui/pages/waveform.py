@@ -1,16 +1,19 @@
 """Main output: function, frequency, amplitude, offset, load, duty cycle, sync."""
 
+# pylint: disable=no-member  # pylint cannot see Qt Signal.connect on PySide6's compiled signals
+
 from __future__ import annotations
 
 import math
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QGroupBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
+    QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
     QWidget,
 )
 
-from ...core.instrument import InstrumentState, Limits, Shape, VoltageUnit
+from ...core.controller import InstrumentController
+from ...core.instrument import HP33120A, InstrumentState, Limits, Shape, VoltageUnit
 from ...i18n import tr
 from ..widgets import NumberSpinBox, FREQ_UNITS, VOLT_UNITS, ChoiceChips, TrCombo, UnitSpinBox, WaveformPreview, format_si
 from .base import BasePage
@@ -35,7 +38,7 @@ def to_vpp(value: float, unit: str, shape: str) -> float:
         value = math.sqrt(10 ** (value / 10) * 1e-3 * 50)  # -> Vrms into 50 ohm
         unit = VoltageUnit.VRMS
     if unit == VoltageUnit.VRMS:
-        crest = {Shape.SQUARE: 1.0, Shape.TRIANGLE: math.sqrt(3), Shape.RAMP: math.sqrt(3)}
+        crest: dict[str, float] = {Shape.SQUARE: 1.0, Shape.TRIANGLE: math.sqrt(3), Shape.RAMP: math.sqrt(3)}
         return value * 2 * crest.get(shape, math.sqrt(2))
     return value
 
@@ -46,7 +49,7 @@ class WaveformPage(BasePage):
     nav_key = "nav.waveform"
     icon = "∿"
 
-    def __init__(self, controller, parent: QWidget | None = None):
+    def __init__(self, controller: InstrumentController, parent: QWidget | None = None):
         super().__init__(controller, parent)
         self._updating = False
         self._auto_timer = QTimer(self, singleShot=True, interval=400)
@@ -67,7 +70,10 @@ class WaveformPage(BasePage):
         params = self.card("wave.parameters")
         form = self.form(params)
         self.frequency = UnitSpinBox(FREQ_UNITS, Limits.FREQ_MIN, Limits.FREQ_MAX[Shape.SINE], 1e3)
-        self.amplitude = NumberSpinBox(decimals=4, keyboardTracking=False, accelerated=True)
+        self.amplitude = NumberSpinBox()
+        self.amplitude.setDecimals(4)
+        self.amplitude.setKeyboardTracking(False)
+        self.amplitude.setAccelerated(True)
         self.amplitude_unit = QComboBox()
         for unit in VoltageUnit:
             self.amplitude_unit.addItem(unit.value.replace("VPP", "Vpp").replace("VRMS", "Vrms")
@@ -81,7 +87,10 @@ class WaveformPage(BasePage):
         al.addWidget(self.amplitude_unit)
         self.offset = UnitSpinBox(VOLT_UNITS, -10.0, 10.0, 0.0, decimals=4, auto_unit=False, default_unit="V")
         self.load = TrCombo([(50.0, "wave.load.50"), (math.inf, "wave.load.highz")])
-        self.duty = NumberSpinBox(decimals=1, keyboardTracking=False, suffix=" %")
+        self.duty = NumberSpinBox()
+        self.duty.setDecimals(1)
+        self.duty.setKeyboardTracking(False)
+        self.duty.setSuffix(" %")
         self.duty.setRange(*Limits.DUTY)
         self.duty.setValue(50.0)
         self.sync = QCheckBox()
@@ -98,23 +107,28 @@ class WaveformPage(BasePage):
         preview_card = self.card("wave.preview")
         pl = QVBoxLayout(preview_card)
         self.preview = WaveformPreview()
-        self.summary = QLabel(objectName="value")
+        self.summary = QLabel()
+        self.summary.setObjectName("value")
         self.summary.setWordWrap(True)
         pl.addWidget(self.preview, 1)
         pl.addWidget(self.summary)
         row.addWidget(preview_card, 2)
         self.content_layout.addLayout(row)
 
-        self.hint = QLabel(objectName="hint")
+        self.hint = QLabel()
+        self.hint.setObjectName("hint")
         self.hint.setWordWrap(True)
         self.content_layout.addWidget(self.hint)
         self.content_layout.addStretch(1)
 
         # ---- actions
         actions = QHBoxLayout()
-        self.auto_apply = self.bind(QCheckBox(), "wave.auto_apply")
-        self.read_button = self.bind(QPushButton(), "common.read")
-        self.apply_button = self.bind(QPushButton(), "common.apply")
+        self.auto_apply = QCheckBox()
+        self.bind(self.auto_apply, "wave.auto_apply")
+        self.read_button = QPushButton()
+        self.bind(self.read_button, "common.read")
+        self.apply_button = QPushButton()
+        self.bind(self.apply_button, "common.apply")
         self.apply_button.setProperty("primary", True)
         actions.addWidget(self.auto_apply)
         actions.addStretch(1)
@@ -152,14 +166,18 @@ class WaveformPage(BasePage):
         self.amplitude.setSuffix(suffix)
         self._on_changed()
 
-    def _on_changed(self, *_args) -> None:
+    def _load_ohms(self) -> float:
+        value = self.load.value()
+        return float(value) if isinstance(value, (int, float)) and value else 50.0
+
+    def _on_changed(self, _value: object = None) -> None:
         self._update_view()
         if not self._updating and self.auto_apply.isChecked() and self.controller.is_connected:
             self._auto_timer.start()
 
     def _update_view(self) -> None:
         shape = Shape(self.shape.value())
-        high_z = math.isinf(self.load.value() or 50.0)
+        high_z = math.isinf(self._load_ohms())
         self.frequency.setRange(Limits.FREQ_MIN, Limits.FREQ_MAX[shape])
         self.frequency.setEnabled(shape not in (Shape.NOISE, Shape.DC))
         self.amplitude.setEnabled(shape != Shape.DC)
@@ -192,11 +210,11 @@ class WaveformPage(BasePage):
         amplitude = self.amplitude.value()
         unit = VoltageUnit(self.amplitude_unit.currentData())
         offset = self.offset.value()
-        load = self.load.value()
+        load = self._load_ohms()
         duty = self.duty.value()
         sync = self.sync.isChecked()
 
-        def job(dev):
+        def job(dev: HP33120A) -> None:
             dev.set_output_load(load)          # before amplitude: it changes the allowed range
             if shape == Shape.DC:
                 dev.apply(Shape.DC, None, None, offset)

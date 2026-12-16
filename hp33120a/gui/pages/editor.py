@@ -3,8 +3,11 @@
 Works with no instrument connected. Only the "send" button needs a connection.
 """
 
+# pylint: disable=no-member  # pylint cannot see Qt Signal.connect on PySide6's compiled signals
+
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from PySide6.QtCore import QRegularExpression, QStandardPaths
@@ -15,12 +18,19 @@ from PySide6.QtWidgets import (
 )
 
 from ...core import waveform as wf
-from ...core.instrument import BUILTIN_ARBS, Limits, Shape, VoltageUnit
+from ...core.controller import InstrumentController
+from ...core.instrument import BUILTIN_ARBS, HP33120A, Limits, Shape, VoltageUnit
 from ...i18n import tr
 from ..widgets import FREQ_UNITS, VOLT_UNITS, TrCombo, UnitSpinBox, WaveformCanvas, format_si
 from .base import BasePage
 
-KINDS = [(kind, f"editor.kind.{kind}") for kind in wf.GENERATORS]
+KINDS: list[tuple[object, str]] = [(kind, f"editor.kind.{kind}") for kind in wf.GENERATORS]
+
+_KEY_OPEN = "editor.open"
+_KEY_SEND = "editor.send"
+_KEY_OFFLINE = "editor.offline"
+
+Transform = Callable[[Sequence[float]], list[float]]
 
 
 class EditorPage(BasePage):
@@ -30,7 +40,7 @@ class EditorPage(BasePage):
     icon = "▤"
     requires_connection = False   # offline by design
 
-    def __init__(self, controller, parent: QWidget | None = None):
+    def __init__(self, controller: InstrumentController, parent: QWidget | None = None):
         super().__init__(controller, parent)
         self._path: Path | None = None
         self._dirty = False
@@ -42,10 +52,12 @@ class EditorPage(BasePage):
         self.canvas.set_points(wf.generate("sine", wf.DEFAULT_POINTS))
         self.canvas.setMinimumHeight(220)
         self.content_layout.addWidget(self.canvas)
-        self.info = QLabel(objectName="dim")
+        self.info = QLabel()
+        self.info.setObjectName("dim")
         self.info.setWordWrap(True)
         self.content_layout.addWidget(self.info)
-        hint = QLabel(objectName="hint")
+        hint = QLabel()
+        hint.setObjectName("hint")
         hint.setWordWrap(True)
         self.bind(hint, "editor.hint")
         self.content_layout.addWidget(hint)
@@ -97,21 +109,24 @@ class EditorPage(BasePage):
         self.duty.setValue(50)
         self.add_row(form, "editor.duty", self.duty)
 
-        self.generate_button = self.bind(QPushButton(), "editor.generate")
+        self.generate_button = QPushButton()
+        self.bind(self.generate_button, "editor.generate")
         self.generate_button.setProperty("primary", True)
         form.addRow(self.generate_button)
 
         ops = QGridLayout()
-        self.op_buttons = {}
-        for position, (key, fn) in enumerate((
-            ("normalize", lambda v: wf.normalize(v)),
-            ("invert", lambda v: wf.invert(v)),
-            ("reverse", lambda v: wf.reverse(v)),
+        self.op_buttons: dict[str, QPushButton] = {}
+        operations: list[tuple[str, Transform]] = [
+            ("normalize", wf.normalize),
+            ("invert", wf.invert),
+            ("reverse", wf.reverse),
             ("smooth", lambda v: wf.smooth(v, 5)),
             ("resample", lambda v: wf.resample(v, self.count.value())),
-        )):
-            button = self.bind(QPushButton(), f"editor.op.{key}")
-            button.clicked.connect(lambda _c=False, f=fn: self._transform(f))
+        ]
+        for position, (key, fn) in enumerate(operations):
+            button = QPushButton()
+            self.bind(button, f"editor.op.{key}")
+            button.clicked.connect(self._transform_slot(fn))
             ops.addWidget(button, position // 3, position % 3)
             self.op_buttons[key] = button
         form.addRow(ops)
@@ -144,13 +159,17 @@ class EditorPage(BasePage):
     def _build_file(self) -> QWidget:
         card = self.card("editor.file")
         layout = QVBoxLayout(card)
-        self.file_label = QLabel(objectName="dim")
+        self.file_label = QLabel()
+        self.file_label.setObjectName("dim")
         self.file_label.setWordWrap(True)
         layout.addWidget(self.file_label)
         row = QHBoxLayout()
-        self.open_button = self.bind(QPushButton(), "editor.open")
-        self.save_button = self.bind(QPushButton(), "editor.save")
-        self.save_as_button = self.bind(QPushButton(), "editor.save_as")
+        self.open_button = QPushButton()
+        self.bind(self.open_button, _KEY_OPEN)
+        self.save_button = QPushButton()
+        self.bind(self.save_button, "editor.save")
+        self.save_as_button = QPushButton()
+        self.bind(self.save_as_button, "editor.save_as")
         for button in (self.open_button, self.save_button, self.save_as_button):
             row.addWidget(button)
         layout.addLayout(row)
@@ -162,16 +181,20 @@ class EditorPage(BasePage):
     def _build_instrument(self) -> QWidget:
         card = self.card("editor.instrument")
         layout = QVBoxLayout(card)
-        self.store = self.bind(QCheckBox(), "editor.store")
+        self.store = QCheckBox()
+        self.bind(self.store, "editor.store")
         self.store.setChecked(True)
-        self.output_now = self.bind(QCheckBox(), "editor.output_now")
+        self.output_now = QCheckBox()
+        self.bind(self.output_now, "editor.output_now")
         self.output_now.setChecked(True)
         layout.addWidget(self.store)
         layout.addWidget(self.output_now)
-        self.offline_hint = QLabel(objectName="hint")
+        self.offline_hint = QLabel()
+        self.offline_hint.setObjectName("hint")
         self.offline_hint.setWordWrap(True)
         layout.addWidget(self.offline_hint)
-        self.send_button = self.bind(QPushButton(), "editor.send")
+        self.send_button = QPushButton()
+        self.bind(self.send_button, _KEY_SEND)
         self.send_button.setProperty("primary", True)
         layout.addWidget(self.send_button)
         self.send_button.clicked.connect(self.send_to_instrument)
@@ -201,7 +224,7 @@ class EditorPage(BasePage):
         self.canvas.set_points(wave.points)
         self._update_info()
 
-    def _set_points(self, points) -> None:
+    def _set_points(self, points: Sequence[float]) -> None:
         self.canvas.set_points(points)
         self._mark_dirty()
         self._update_info()
@@ -209,20 +232,25 @@ class EditorPage(BasePage):
     # ------------------------------------------------------------------ generation / editing
     def _generate(self) -> None:
         self._set_points(wf.generate(
-            self.kind.value(), self.count.value(), self.cycles.value(),
+            str(self.kind.value()), self.count.value(), self.cycles.value(),
             self.gen_amplitude.value() / 100.0, self.gen_offset.value() / 100.0, self.duty.value()))
 
-    def _transform(self, fn) -> None:
+    def _transform(self, fn: Transform) -> None:
         self._set_points(fn(self.canvas.points()))
 
-    def _update_duty_enabled(self, *_args) -> None:
+    def _transform_slot(self, fn: Transform) -> Callable[[], None]:
+        def slot() -> None:
+            self._transform(fn)
+        return slot
+
+    def _update_duty_enabled(self, _index: int = 0) -> None:
         self.duty.setEnabled(self.kind.value() in wf.USES_DUTY)
 
     def _on_edited(self) -> None:
         self._mark_dirty()
         self._update_info()
 
-    def _on_output_changed(self, *_args) -> None:
+    def _on_output_changed(self, _value: object = None) -> None:
         self._mark_dirty()
         self._update_info()
         self._update_send_enabled()
@@ -250,18 +278,18 @@ class EditorPage(BasePage):
     def retranslate(self) -> None:
         self._update_file_label()
         self._update_info()
-        self.offline_hint.setText("" if self._connected else tr("editor.offline"))
+        self.offline_hint.setText("" if self._connected else tr(_KEY_OFFLINE))
 
     def _update_send_enabled(self) -> None:
         name = self.name.text()
         ok = wf.is_valid_name(name) or not self.store.isChecked()
         self.send_button.setEnabled(self._connected and ok)
-        self.send_button.setToolTip("" if self._connected else tr("editor.offline"))
+        self.send_button.setToolTip("" if self._connected else tr(_KEY_OFFLINE))
 
     def set_connected(self, connected: bool) -> None:
         super().set_connected(connected)
         self._connected = connected
-        self.offline_hint.setText("" if connected else tr("editor.offline"))
+        self.offline_hint.setText("" if connected else tr(_KEY_OFFLINE))
         self._update_send_enabled()
 
     # ------------------------------------------------------------------ files
@@ -281,7 +309,7 @@ class EditorPage(BasePage):
         if not self.confirm_discard():
             return
         filters = tr("editor.filter") + " (*" + wf.FILE_SUFFIX + " *.json *.csv)"
-        path, _ = QFileDialog.getOpenFileName(self, tr("editor.open"), self._last_dir, filters)
+        path, _ = QFileDialog.getOpenFileName(self, tr(_KEY_OPEN), self._last_dir, filters)
         if path:
             self.load_path(path)
 
@@ -289,7 +317,7 @@ class EditorPage(BasePage):
         try:
             wave = wf.load_waveform(path)
         except wf.WaveformFileError as exc:
-            QMessageBox.warning(self, tr("editor.open"), str(exc))
+            QMessageBox.warning(self, tr(_KEY_OPEN), str(exc))
             return False
         self._path = Path(path)
         self._last_dir = str(self._path.parent)
@@ -355,10 +383,10 @@ def send_waveform(page: BasePage, wave: wf.ArbWaveform, store: bool, output: boo
         if store and wave.name.upper() in (*BUILTIN_ARBS, "VOLATILE"):
             raise wf.WaveformFileError(tr("editor.reserved_name", name=wave.name))
     except wf.WaveformFileError as exc:
-        QMessageBox.warning(page, tr("editor.send"), str(exc))
+        QMessageBox.warning(page, tr(_KEY_SEND), str(exc))
         return
 
-    def job(dev):
+    def job(dev: HP33120A) -> None:
         dev.download_arb(wave.points)
         if store:
             dev.copy_arb(wave.name)
@@ -369,9 +397,9 @@ def send_waveform(page: BasePage, wave: wf.ArbWaveform, store: bool, output: boo
             dev.set_voltage_unit(VoltageUnit.VPP)
             dev.apply(Shape.USER, wave.frequency, wave.amplitude, wave.offset)
 
-    def done(_):
+    def done(_result: object) -> None:
         page.status_message.emit(tr("editor.sent", name=wave.name if store else "VOLATILE"))
         page.refresh_requested.emit()
 
     page.status_message.emit(tr("editor.sending", seconds=f"{wf.estimate_download_seconds(len(wave.points)):.0f}"))
-    page.run(job, done, tr("editor.send"))
+    page.run(job, done, tr(_KEY_SEND))

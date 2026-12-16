@@ -1,5 +1,7 @@
 """SCPI terminal: send raw commands and watch every exchanged line."""
 
+# pylint: disable=no-member  # pylint cannot see Qt Signal.connect on PySide6's compiled signals
+
 from __future__ import annotations
 
 import html
@@ -11,6 +13,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QCompleter, QFileDialog, QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QWidget,
 )
 
+from ...core.controller import InstrumentController
 from ...i18n import tr
 from .base import BasePage
 
@@ -34,7 +37,7 @@ class _HistoryFilter(QObject):
         super().__init__(page)
         self._page = page
 
-    def eventFilter(self, obj, event) -> bool:
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
         if event.type() == QEvent.Type.KeyPress and isinstance(event, QKeyEvent):
             if event.key() == Qt.Key.Key_Up:
                 self._page.browse_history(-1)
@@ -42,7 +45,7 @@ class _HistoryFilter(QObject):
             if event.key() == Qt.Key.Key_Down:
                 self._page.browse_history(+1)
                 return True
-        return False
+        return super().eventFilter(obj, event)
 
 
 class TerminalPage(BasePage):
@@ -52,12 +55,13 @@ class TerminalPage(BasePage):
     icon = "›_"
     requires_connection = False
 
-    def __init__(self, controller, parent: QWidget | None = None):
+    def __init__(self, controller: InstrumentController, parent: QWidget | None = None):
         super().__init__(controller, parent)
         self._history: list[str] = []
         self._history_index = 0
 
-        self.output = QPlainTextEdit(readOnly=True, objectName="terminal")
+        self.output = QPlainTextEdit(readOnly=True)
+        self.output.setObjectName("terminal")
         self.output.setMaximumBlockCount(MAX_LINES)
         font = QFont("Consolas")
         font.setStyleHint(QFont.StyleHint.Monospace)
@@ -67,7 +71,8 @@ class TerminalPage(BasePage):
         self.content_layout.addWidget(self.output, 1)
 
         input_row = QHBoxLayout()
-        self.input = QLineEdit(objectName="terminal")
+        self.input = QLineEdit()
+        self.input.setObjectName("terminal")
         self.input.setFont(font)
         completer = QCompleter(COMMON_COMMANDS, self)
         completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)

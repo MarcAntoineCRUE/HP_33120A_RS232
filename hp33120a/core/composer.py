@@ -27,10 +27,12 @@ import json
 import math
 import random
 import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from types import CodeType
+from typing import Any, cast
 
 from .instrument import Limits
 from .waveform import ArbWaveform, WaveformFileError, clamp
@@ -44,6 +46,9 @@ FILE_SUFFIX = ".hpsig"
 DEFAULT_POINTS = 1000
 MAX_FORMULA_LENGTH = 300
 MIN_DURATION = 0.01
+
+ParamDict = dict[str, Any]
+ElementFunc = Callable[[Any, ParamDict], list[float]]
 
 
 class SignalFileError(WaveformFileError):
@@ -123,22 +128,22 @@ def _frac(x: float) -> float:
     return x - math.floor(x)
 
 
-def _scaled(p: dict, shape: Callable[[float], float], n: int) -> list[float]:
+def _scaled(p: ParamDict, shape: Callable[[float], float], n: int) -> list[float]:
     amp, off = p["amplitude"] / 100.0, p["offset"] / 100.0
     return [off + amp * shape(t) for t in _times(n)]
 
 
-def _sig_sine(n: int, p: dict) -> list[float]:
+def _sig_sine(n: int, p: ParamDict) -> list[float]:
     c, ph = p["cycles"], p["phase"] / 360.0
     return _scaled(p, lambda t: math.sin(2 * math.pi * (c * t + ph)), n)
 
 
-def _sig_square(n: int, p: dict) -> list[float]:
+def _sig_square(n: int, p: ParamDict) -> list[float]:
     c, duty = p["cycles"], p["duty"] / 100.0
     return _scaled(p, lambda t: 1.0 if _frac(c * t) < duty else -1.0, n)
 
 
-def _sig_triangle(n: int, p: dict) -> list[float]:
+def _sig_triangle(n: int, p: ParamDict) -> list[float]:
     c = p["cycles"]
     s = min(max(p["symmetry"] / 100.0, 1e-6), 1 - 1e-6)
 
@@ -148,12 +153,12 @@ def _sig_triangle(n: int, p: dict) -> list[float]:
     return _scaled(p, shape, n)
 
 
-def _sig_sawtooth(n: int, p: dict) -> list[float]:
+def _sig_sawtooth(n: int, p: ParamDict) -> list[float]:
     c, sign = p["cycles"], 1.0 if p["direction"] == "up" else -1.0
     return _scaled(p, lambda t: sign * (2 * _frac(c * t) - 1), n)
 
 
-def _sig_trapezoid(n: int, p: dict) -> list[float]:
+def _sig_trapezoid(n: int, p: ParamDict) -> list[float]:
     c, low, high = p["cycles"], p["low"] / 100.0, p["high"] / 100.0
     rise, width, fall = p["rise"], p["width"], p["fall"]
 
@@ -169,34 +174,34 @@ def _sig_trapezoid(n: int, p: dict) -> list[float]:
     return [level(t) for t in _times(n)]
 
 
-def _sig_hold(n: int, p: dict) -> list[float]:
+def _sig_hold(n: int, p: ParamDict) -> list[float]:
     return [p["level"] / 100.0] * n
 
 
-def _sig_ramp(n: int, p: dict) -> list[float]:
+def _sig_ramp(n: int, p: ParamDict) -> list[float]:
     a, b = p["from_level"] / 100.0, p["to_level"] / 100.0
     return [a + (b - a) * t for t in _times(n)]
 
 
-def _sig_exponential(n: int, p: dict) -> list[float]:
+def _sig_exponential(n: int, p: ParamDict) -> list[float]:
     a, b, k = p["from_level"] / 100.0, p["to_level"] / 100.0, p["curvature"]
     norm = 1 - math.exp(-k)
     return [a + (b - a) * (1 - math.exp(-k * t)) / norm for t in _times(n)]
 
 
-def _sig_staircase(n: int, p: dict) -> list[float]:
+def _sig_staircase(n: int, p: ParamDict) -> list[float]:
     a, b, steps = p["from_level"] / 100.0, p["to_level"] / 100.0, p["steps"]
     return [a + (b - a) * min(int(t * steps), steps - 1) / (steps - 1) for t in _times(n)]
 
 
-def _sig_gaussian(n: int, p: dict) -> list[float]:
+def _sig_gaussian(n: int, p: ParamDict) -> list[float]:
     base, peak = p["base"] / 100.0, p["peak"] / 100.0
     centre = p["center"] / 100.0
     sigma = max(p["width"] / 100.0, 1e-3) / 2.3548        # width = full width at half maximum
     return [base + (peak - base) * math.exp(-((t - centre) ** 2) / (2 * sigma ** 2)) for t in _times(n)]
 
 
-def _sig_sinc(n: int, p: dict) -> list[float]:
+def _sig_sinc(n: int, p: ParamDict) -> list[float]:
     lobes = p["lobes"]
 
     def shape(t: float) -> float:
@@ -205,27 +210,29 @@ def _sig_sinc(n: int, p: dict) -> list[float]:
     return _scaled(p, shape, n)
 
 
-def _sig_damped(n: int, p: dict) -> list[float]:
+def _sig_damped(n: int, p: ParamDict) -> list[float]:
     c, decay = p["cycles"], p["decay"]
     return _scaled(p, lambda t: math.sin(2 * math.pi * c * t) * math.exp(-decay * t), n)
 
 
-def _sig_chirp(n: int, p: dict) -> list[float]:
+def _sig_chirp(n: int, p: ParamDict) -> list[float]:
     f0, f1 = p["f_start"], p["f_end"]
     return _scaled(p, lambda t: math.sin(2 * math.pi * (f0 * t + (f1 - f0) * t * t / 2)), n)
 
 
-def _sig_noise(n: int, p: dict) -> list[float]:
+def _sig_noise(n: int, p: ParamDict) -> list[float]:
     rng = random.Random(p["seed"])
-    if p["distribution"] == "gaussian":
-        draw = lambda: max(-1.0, min(1.0, rng.gauss(0.0, 1 / 3)))   # noqa: E731
-    else:
-        draw = lambda: rng.uniform(-1.0, 1.0)                        # noqa: E731
+    gaussian = p["distribution"] == "gaussian"
+
+    def draw() -> float:
+        if gaussian:
+            return max(-1.0, min(1.0, rng.gauss(0.0, 1 / 3)))
+        return rng.uniform(-1.0, 1.0)
     amp, off = p["amplitude"] / 100.0, p["offset"] / 100.0
     return [off + amp * draw() for _ in range(n)]
 
 
-def _sig_formula(n: int, p: dict) -> list[float]:
+def _sig_formula(n: int, p: ParamDict) -> list[float]:
     try:
         code = compile_formula(p["expression"])
     except FormulaError:
@@ -240,17 +247,17 @@ def _fx_times(values: Sequence[float]) -> list[float]:
     return [i / n for i in range(n)]
 
 
-def _fx_gain(v: list[float], p: dict) -> list[float]:
+def _fx_gain(v: list[float], p: ParamDict) -> list[float]:
     g = p["factor"] / 100.0
     return [x * g for x in v]
 
 
-def _fx_shift(v: list[float], p: dict) -> list[float]:
+def _fx_shift(v: list[float], p: ParamDict) -> list[float]:
     d = p["amount"] / 100.0
     return [x + d for x in v]
 
 
-def _fx_fade(v: list[float], p: dict) -> list[float]:
+def _fx_fade(v: list[float], p: ParamDict) -> list[float]:
     def env(t: float) -> float:
         t = t if p["direction"] == "in" else 1 - t
         return 0.5 - 0.5 * math.cos(math.pi * t) if p["curve"] == "smooth" else t
@@ -260,62 +267,62 @@ def _fx_fade(v: list[float], p: dict) -> list[float]:
     return [x * env(t) for x, t in zip(v, times)]
 
 
-def _fx_am(v: list[float], p: dict) -> list[float]:
+def _fx_am(v: list[float], p: ParamDict) -> list[float]:
     c, depth = p["cycles"], p["depth"] / 100.0
     return [x * (1 - depth * (1 - math.cos(2 * math.pi * c * t)) / 2) for x, t in zip(v, _fx_times(v))]
 
 
-def _fx_decay(v: list[float], p: dict) -> list[float]:
+def _fx_decay(v: list[float], p: ParamDict) -> list[float]:
     rate = p["rate"]
     return [x * math.exp(-rate * t) for x, t in zip(v, _fx_times(v))]
 
 
-def _fx_add_tone(v: list[float], p: dict) -> list[float]:
+def _fx_add_tone(v: list[float], p: ParamDict) -> list[float]:
     c, level, ph = p["cycles"], p["level"] / 100.0, p["phase"] / 360.0
     return [x + level * math.sin(2 * math.pi * (c * t + ph)) for x, t in zip(v, _fx_times(v))]
 
 
-def _fx_add_noise(v: list[float], p: dict) -> list[float]:
+def _fx_add_noise(v: list[float], p: ParamDict) -> list[float]:
     rng, level = random.Random(p["seed"]), p["level"] / 100.0
     return [x + level * rng.uniform(-1.0, 1.0) for x in v]
 
 
-def _fx_clip(v: list[float], p: dict) -> list[float]:
+def _fx_clip(v: list[float], p: ParamDict) -> list[float]:
     lo, hi = sorted((p["low"] / 100.0, p["high"] / 100.0))
     return [min(max(x, lo), hi) for x in v]
 
 
-def _fx_quantize(v: list[float], p: dict) -> list[float]:
+def _fx_quantize(v: list[float], p: ParamDict) -> list[float]:
     step = 2.0 / (p["levels"] - 1)
     return [round((x + 1) / step) * step - 1 for x in v]
 
 
-def _fx_smooth(v: list[float], p: dict) -> list[float]:
+def _fx_smooth(v: list[float], p: ParamDict) -> list[float]:
     """Moving average; the window is clipped at the region edges."""
     n, half = len(v), p["window"] // 2
     prefix = [0.0]
     for x in v:
         prefix.append(prefix[-1] + x)
-    out = []
+    out: list[float] = []
     for i in range(n):
         a, b = max(0, i - half), min(n, i + half + 1)
         out.append((prefix[b] - prefix[a]) / (b - a))
     return out
 
 
-def _fx_invert(v: list[float], p: dict) -> list[float]:
+def _fx_invert(v: list[float], _p: ParamDict) -> list[float]:
     return [-x for x in v]
 
 
-def _fx_reverse(v: list[float], p: dict) -> list[float]:
+def _fx_reverse(v: list[float], _p: ParamDict) -> list[float]:
     return v[::-1]
 
 
-def _fx_rectify(v: list[float], p: dict) -> list[float]:
+def _fx_rectify(v: list[float], p: ParamDict) -> list[float]:
     return [abs(x) for x in v] if p["mode"] == "full" else [max(x, 0.0) for x in v]
 
 
-def _fx_repeat(v: list[float], p: dict) -> list[float]:
+def _fx_repeat(v: list[float], p: ParamDict) -> list[float]:
     """Squeeze the region ``count`` times and play the copies one after another."""
     n, count = len(v), p["count"]
     # point i plays the original at copy-local position frac(i * count / n), i.e. index (i * count) mod n;
@@ -323,7 +330,7 @@ def _fx_repeat(v: list[float], p: dict) -> list[float]:
     return [v[(i * count) % n] for i in range(n)]
 
 
-def _fx_normalize(v: list[float], p: dict) -> list[float]:
+def _fx_normalize(v: list[float], p: ParamDict) -> list[float]:
     peak = max((abs(x) for x in v), default=0.0)
     if peak == 0:
         return list(v)
@@ -337,15 +344,15 @@ class Element:
     kind: str
     category: str
     params: tuple[Param, ...]
-    func: Callable
+    func: ElementFunc
 
-    def defaults(self) -> dict:
+    def defaults(self) -> ParamDict:
         return {p.name: p.default for p in self.params}
 
     def param(self, name: str) -> Param | None:
         return next((p for p in self.params if p.name == name), None)
 
-    def coerce_params(self, params: dict | None) -> dict:
+    def coerce_params(self, params: ParamDict | None) -> ParamDict:
         """Full parameter set: defaults, overridden by the valid entries of ``params``."""
         result = self.defaults()
         for p in self.params:
@@ -362,11 +369,11 @@ class Element:
         return [clamp(x) for x in self.func(base, params)]
 
 
-def _signal(kind: str, func: Callable, *params: Param) -> Element:
+def _signal(kind: str, func: ElementFunc, *params: Param) -> Element:
     return Element(kind, SIGNAL, (DURATION, *params), func)
 
 
-def _effect(kind: str, func: Callable, *params: Param) -> Element:
+def _effect(kind: str, func: ElementFunc, *params: Param) -> Element:
     return Element(kind, EFFECT, (*params, *REGION), func)
 
 
@@ -426,15 +433,19 @@ CHOICES = tuple(sorted({c for e in _ELEMENT_LIST for p in e.params for c in p.ch
 
 
 # --------------------------------------------------------------------------- formula
-_FUNCTIONS: dict[str, Callable] = {
+def _sign(x: float) -> float:
+    return float((x > 0) - (x < 0))
+
+
+_FUNCTIONS: dict[str, Callable[..., Any]] = {
     "sin": math.sin, "cos": math.cos, "tan": math.tan, "asin": math.asin, "acos": math.acos,
     "atan": math.atan, "sinh": math.sinh, "cosh": math.cosh, "tanh": math.tanh, "exp": math.exp,
     "log": math.log, "log10": math.log10, "sqrt": math.sqrt, "abs": abs, "floor": math.floor,
     "ceil": math.ceil, "min": min, "max": max,
-    "sign": lambda x: float((x > 0) - (x < 0)),
+    "sign": _sign,
     "frac": _frac,
 }
-_CONSTANTS = {"pi": math.pi, "e": math.e}
+_CONSTANTS: dict[str, float] = {"pi": math.pi, "e": math.e}
 FORMULA_NAMES = ("t", *_CONSTANTS, *_FUNCTIONS)
 _ALLOWED_NODES = (
     ast.Expression, ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.Compare, ast.IfExp, ast.Call, ast.Name,
@@ -452,8 +463,22 @@ class _FloatConstants(ast.NodeTransformer):
         return ast.copy_location(ast.Constant(float(node.value)), node)
 
 
+def _check_node(node: ast.AST) -> None:
+    """Raise ``FormulaError`` unless ``node`` is an allowed construct of a formula."""
+    if not isinstance(node, _ALLOWED_NODES):
+        raise FormulaError(f"Not allowed in a formula: {type(node).__name__}")
+    if isinstance(node, ast.Name) and node.id not in FORMULA_NAMES:
+        raise FormulaError(f"Unknown name: {node.id}")
+    if isinstance(node, ast.Call) and not _is_listed_call(node):
+        raise FormulaError("Only the listed functions can be called")
+
+
+def _is_listed_call(node: ast.Call) -> bool:
+    return isinstance(node.func, ast.Name) and node.func.id in _FUNCTIONS and not node.keywords
+
+
 @lru_cache(maxsize=64)
-def compile_formula(expression: str):
+def compile_formula(expression: str) -> CodeType:
     """Check and compile a math expression of ``t`` (0 ... 1 across the block)."""
     text = expression.strip()
     if not text:
@@ -465,21 +490,17 @@ def compile_formula(expression: str):
     except SyntaxError as exc:
         raise FormulaError(f"Syntax error: {exc.msg}") from None
     for node in ast.walk(tree):
-        if not isinstance(node, _ALLOWED_NODES):
-            raise FormulaError(f"Not allowed in a formula: {type(node).__name__}")
-        if isinstance(node, ast.Name) and node.id not in FORMULA_NAMES:
-            raise FormulaError(f"Unknown name: {node.id}")
-        if isinstance(node, ast.Call) and (not isinstance(node.func, ast.Name)
-                                           or node.func.id not in _FUNCTIONS or node.keywords):
-            raise FormulaError("Only the listed functions can be called")
+        _check_node(node)
     tree = ast.fix_missing_locations(_FloatConstants().visit(tree))
     return compile(tree, "<formula>", "eval")
 
 
-def evaluate_formula(code, t: float) -> float:
+def evaluate_formula(code: CodeType, t: float) -> float:
     """Value of a compiled formula at ``t``; math errors (log(0), 1/0 ...) give 0."""
+    namespace: dict[str, Any] = {"t": t, **_CONSTANTS, **_FUNCTIONS}
     try:
-        value = float(eval(code, {"__builtins__": {}}, {"t": t, **_CONSTANTS, **_FUNCTIONS}))  # noqa: S307
+        # the code was vetted by compile_formula (whitelisted nodes and names) and has no builtins
+        value = float(eval(code, {"__builtins__": {}}, namespace))  # pylint: disable=eval-used
     except (ArithmeticError, ValueError, TypeError):
         return 0.0
     return value if math.isfinite(value) else 0.0
@@ -527,7 +548,7 @@ def volts_to_percent(unit: str, volts: float, amplitude: float, offset: float) -
     raise ValueError(f"No volt unit: {unit!r}")
 
 
-def output_problems(amplitude: float, offset: float, load: float) -> list[tuple[str, dict]]:
+def output_problems(amplitude: float, offset: float, load: float) -> list[tuple[str, dict[str, float]]]:
     """Why the instrument would refuse (or silently change) this output range.
 
     Returns (code, values) pairs; codes: ``order`` (high level not above low level),
@@ -540,7 +561,7 @@ def output_problems(amplitude: float, offset: float, load: float) -> list[tuple[
     eps = 1e-9
     if amplitude <= 0:
         return [("order", {})]
-    problems = []
+    problems: list[tuple[str, dict[str, float]]] = []
     if amplitude < vpp_min - eps:
         problems.append(("amplitude_low", {"vpp": amplitude, "min": vpp_min}))
     if amplitude > vpp_max + eps:
@@ -551,11 +572,11 @@ def output_problems(amplitude: float, offset: float, load: float) -> list[tuple[
     return problems
 
 
-def _load_to_json(load: float):
+def _load_to_json(load: float) -> str | float:
     return "highz" if math.isinf(load) else LOAD_50
 
 
-def _load_from_json(value) -> float:
+def _load_from_json(value: Any) -> float:
     if isinstance(value, str) and value.lower() in ("highz", "inf", "infinity"):
         return LOAD_HIGH_Z
     if value is None:
@@ -570,7 +591,7 @@ class Block:
     """A placed element: its kind, its settings and, for an effect, the block it acts on."""
 
     kind: str
-    params: dict
+    params: ParamDict
     uid: int = 0
     target: int | None = None     # effects only: uid of a signal block, None = whole signal
 
@@ -594,8 +615,8 @@ class Block:
 class Composition:
     """A signal built from blocks, plus the output settings it is meant for."""
 
-    segments: list[Block] = field(default_factory=list)
-    effects: list[Block] = field(default_factory=list)
+    segments: list[Block] = field(default_factory=list[Block])
+    effects: list[Block] = field(default_factory=list[Block])
     points: int = DEFAULT_POINTS
     name: str = "SIGNAL"
     frequency: float = 1000.0
@@ -608,7 +629,7 @@ class Composition:
     _next_uid: int = 1
 
     # ------------------------------------------------------------------ editing
-    def _make(self, kind: str, category: str, params: dict | None) -> Block:
+    def _make(self, kind: str, category: str, params: ParamDict | None) -> Block:
         element = ELEMENTS.get(kind)
         if element is None or element.category != category:
             raise ValueError(f"Unknown {category} element: {kind}")
@@ -616,13 +637,13 @@ class Composition:
         self._next_uid += 1
         return block
 
-    def add_segment(self, kind: str, index: int | None = None, params: dict | None = None) -> Block:
+    def add_segment(self, kind: str, index: int | None = None, params: ParamDict | None = None) -> Block:
         block = self._make(kind, SIGNAL, params)
         self.segments.insert(len(self.segments) if index is None else max(0, index), block)
         return block
 
     def add_effect(self, kind: str, target: int | None = None, index: int | None = None,
-                   params: dict | None = None) -> Block:
+                   params: ParamDict | None = None) -> Block:
         if target is not None and self.segment_index(target) is None:
             raise ValueError(f"No signal block {target}")
         block = self._make(kind, EFFECT, params)
@@ -650,7 +671,8 @@ class Composition:
         if block is None:
             return None
         if block.category == SIGNAL:
-            copy_ = self.add_segment(block.kind, self.segment_index(uid) + 1, block.params)
+            position = self.segment_index(uid)
+            copy_ = self.add_segment(block.kind, None if position is None else position + 1, block.params)
             for effect in self.effects_on(uid):
                 self.add_effect(effect.kind, copy_.uid, self.effects.index(effect) + 1, effect.params)
             return copy_
@@ -690,7 +712,8 @@ class Composition:
     def fractions(self) -> list[tuple[float, float]]:
         """(start, end) of every signal block as fractions of the period."""
         total = sum(b.params["duration"] for b in self.segments)
-        spans, pos = [], 0.0
+        spans: list[tuple[float, float]] = []
+        pos = 0.0
         for b in self.segments:
             width = b.params["duration"] / total
             spans.append((pos, pos + width))
@@ -708,7 +731,8 @@ class Composition:
         by_remainder = sorted(range(len(exact)), key=lambda i: exact[i] - counts[i], reverse=True)
         for i in by_remainder[:n - sum(counts)]:
             counts[i] += 1
-        result, pos = {}, 0
+        result: dict[int, tuple[int, int]] = {}
+        pos = 0
         for b, count in zip(self.segments, counts):
             result[b.uid] = (pos, pos + count)
             pos += count
@@ -751,7 +775,7 @@ class Composition:
         return ArbWaveform(self.name, self.render(), self.frequency, self.amplitude, self.offset, self.description)
 
     # ------------------------------------------------------------------ storage
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         index = {b.uid: i for i, b in enumerate(self.segments)}
         return {
             "format": FILE_FORMAT,
@@ -766,14 +790,15 @@ class Composition:
             "level_unit": self.level_unit,
             "points": self.points,
             "segments": [{"kind": b.kind, "params": copy.deepcopy(b.params)} for b in self.segments],
-            "effects": [{"kind": b.kind, "params": copy.deepcopy(b.params), "target": index.get(b.target)}
+            "effects": [{"kind": b.kind, "params": copy.deepcopy(b.params), "target": None if b.target is None else index.get(b.target)}
                         for b in self.effects],
         }
 
     @classmethod
-    def from_dict(cls, data: dict) -> "Composition":
-        if not isinstance(data, dict) or data.get("format") != FILE_FORMAT:
+    def from_dict(cls, data: object) -> "Composition":
+        if not isinstance(data, dict) or cast(ParamDict, data).get("format") != FILE_FORMAT:
             raise SignalFileError("Not a signal-builder file")
+        data = cast(ParamDict, data)
         if int(data.get("version", 0)) > FILE_VERSION:
             raise SignalFileError("This file was written by a newer version of the application")
         lo, hi = Limits.ARB_POINTS
@@ -791,15 +816,19 @@ class Composition:
                 comp.range_mode = data["range_mode"]
             if data.get("level_unit") in (UNIT_VOLTS, UNIT_PERCENT):
                 comp.level_unit = data["level_unit"]
-            for item in data.get("segments", []):
-                comp.add_segment(str(item["kind"]), params=dict(item.get("params") or {}))
-            for item in data.get("effects", []):
-                target = item.get("target")
-                target_uid = None if target is None else comp.segments[int(target)].uid
-                comp.add_effect(str(item["kind"]), target_uid, params=dict(item.get("params") or {}))
+            comp._load_blocks(data)
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             raise SignalFileError(f"Corrupted signal file: {exc}") from exc
         return comp
+
+    def _load_blocks(self, data: ParamDict) -> None:
+        """Add the signal blocks, then the effects, described by a file's ``data``."""
+        for item in data.get("segments", []):
+            self.add_segment(str(item["kind"]), params=dict(item.get("params") or {}))
+        for item in data.get("effects", []):
+            target = item.get("target")
+            target_uid = None if target is None else self.segments[int(target)].uid
+            self.add_effect(str(item["kind"]), target_uid, params=dict(item.get("params") or {}))
 
     def clone(self) -> "Composition":
         return Composition.from_dict(self.to_dict())
@@ -868,7 +897,7 @@ def _preset_burst() -> Composition:
 
 def _preset_heartbeat() -> Composition:
     c = Composition(name="HEART", frequency=1.2)
-    for kind, params in (
+    pulses: tuple[tuple[str, dict[str, float]], ...] = (
         ("hold", {"duration": 1.0}),
         ("gaussian", {"duration": 1.0, "peak": 15, "width": 60}),        # P
         ("hold", {"duration": 0.5}),
@@ -878,7 +907,8 @@ def _preset_heartbeat() -> Composition:
         ("hold", {"duration": 1.0}),
         ("gaussian", {"duration": 1.5, "peak": 30, "width": 70}),        # T
         ("hold", {"duration": 2.5}),
-    ):
+    )
+    for kind, params in pulses:
         c.add_segment(kind, params=params)
     return c
 
@@ -913,7 +943,7 @@ NTC_TAU_AIR = 2.0      # s, P25 thermoprobe thermal time constant, still air at 
 NTC_TAU_WATER = 0.023  # s, P25 thermoprobe thermal time constant, plunge into water
 
 
-def _exact_exponential(duration: float, tau: float, start: float, target: float) -> dict:
+def _exact_exponential(duration: float, tau: float, start: float, target: float) -> dict[str, float]:
     """Parameters of an ``exponential`` block that follows the true first-order response
     ``start -> target`` with time constant ``tau`` (s) and is cut after ``duration`` (s).
 

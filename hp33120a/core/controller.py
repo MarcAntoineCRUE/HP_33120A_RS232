@@ -20,7 +20,7 @@ from typing import Any, Callable
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from .instrument import HP33120A, IdnInfo
+from .instrument import HP33120A, IdnInfo, InstrumentErrorEntry
 from .transport import Backend, LoggingTransport, SerialSettings, open_transport
 
 log = logging.getLogger(__name__)
@@ -34,7 +34,7 @@ class NotConnectedError(RuntimeError):
 
 @dataclass
 class _Job:
-    fn: Callable
+    fn: Callable[..., Any]
     on_success: Callable[[Any], None] | None = None
     on_error: Callable[[Exception], None] | None = None
     description: str = ""
@@ -49,18 +49,18 @@ def describe_exception(exc: Exception) -> str:
 
 
 class _WorkerThread(QThread):
-    def __init__(self, controller: "InstrumentController"):
+    def __init__(self, execute: Callable[[_Job], None]):
         super().__init__()
         self.setObjectName("InstrumentWorker")
         self.jobs: queue.Queue[_Job | None] = queue.Queue()
-        self._controller = controller
+        self._execute = execute
 
     def run(self) -> None:
         while True:
             job = self.jobs.get()
             if job is None:
                 break
-            self._controller._execute(job)
+            self._execute(job)
 
 
 class InstrumentController(QObject):
@@ -84,7 +84,7 @@ class InstrumentController(QObject):
         self._state = self.STATE_DISCONNECTED
         self._pending = 0
         self._job_done.connect(self._on_job_done)
-        self._worker = _WorkerThread(self)
+        self._worker = _WorkerThread(self._execute)
         self._worker.start()
 
     # ------------------------------------------------------------------ properties
@@ -144,12 +144,14 @@ class InstrumentController(QObject):
                 return
             try:
                 device.local()
-            except Exception as exc:
+            except Exception as exc:  # pylint: disable=broad-exception-caught
                 log.debug("SYST:LOC failed: %s", exc)
             finally:
                 device.close()
 
-        done = lambda *_: self._set_state(self.STATE_DISCONNECTED)
+        def done(*_args: object) -> None:
+            self._set_state(self.STATE_DISCONNECTED)
+
         self._enqueue(_Job(do_disconnect, done, done, "Disconnect",
                            check_errors=False, needs_device=False))
 
@@ -177,8 +179,9 @@ class InstrumentController(QObject):
 
     def _execute(self, job: _Job) -> None:
         """Runs in the worker thread."""
-        result = error = None
-        errors: list = []
+        result: Any = None
+        error: Exception | None = None
+        errors: list[InstrumentErrorEntry] = []
         try:
             if job.needs_device:
                 if self._device is None:
@@ -186,17 +189,18 @@ class InstrumentController(QObject):
                 result = job.fn(self._device)
             else:
                 result = job.fn()
-        except Exception as exc:
+        except Exception as exc:  # pylint: disable=broad-exception-caught
             log.debug("Job %r failed", job.description, exc_info=True)
             error = exc
         if job.check_errors and self._device is not None:
             try:
                 errors = self._device.read_errors()
-            except Exception as exc:
+            except Exception as exc:  # pylint: disable=broad-exception-caught
                 error = error or exc
         self._job_done.emit(job, result, error, errors)
 
-    def _on_job_done(self, job: _Job, result: Any, error: Exception | None, errors: list) -> None:
+    def _on_job_done(self, job: _Job, result: Any, error: Exception | None,
+                     errors: list[InstrumentErrorEntry]) -> None:
         """Runs in the GUI thread."""
         self._pending -= 1
         if self._pending == 0:

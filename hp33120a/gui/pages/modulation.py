@@ -4,21 +4,35 @@ The 33120A runs only one modulation mode at a time: enabling one turns the
 others off.
 """
 
+# pylint: disable=no-member  # pylint cannot see Qt Signal.connect on PySide6's compiled signals
+
 from __future__ import annotations
+
+from typing import Any, Callable, cast
 
 from PySide6.QtWidgets import (
     QCheckBox, QHBoxLayout, QLabel, QPushButton, QSpinBox, QTabWidget, QVBoxLayout,
     QWidget,
 )
 
+from ...core.controller import InstrumentController
 from ...core.instrument import (
-    AmSource, InstrumentState, Limits, Modulation, ModShape, Source, SweepSpacing, TriggerSource,
+    AmSource, HP33120A, InstrumentState, Limits, Modulation, ModShape, Source, SweepSpacing, TriggerSource,
 )
 from ...i18n import tr
 from ..widgets import NumberSpinBox, FREQ_UNITS, TIME_UNITS, TrCombo, UnitSpinBox
 from .base import BasePage
 
-MOD_SHAPES = [(s, f"modshape.{s.name.lower()}") for s in ModShape]
+MOD_SHAPES: list[tuple[object, str]] = [(s, f"modshape.{s.name.lower()}") for s in ModShape]
+SOURCE_LABEL_KEY = "mod.source"
+SOURCE_INT_KEY = "mod.source.int"
+SOURCE_EXT_KEY = "mod.source.ext"
+
+_SET_ENABLED = {
+    Modulation.AM: HP33120A.set_am_enabled, Modulation.FM: HP33120A.set_fm_enabled,
+    Modulation.FSK: HP33120A.set_fsk_enabled, Modulation.BURST: HP33120A.set_burst_enabled,
+    Modulation.SWEEP: HP33120A.set_sweep_enabled,
+}
 
 
 class ModulationPage(BasePage):
@@ -27,13 +41,14 @@ class ModulationPage(BasePage):
     nav_key = "nav.modulation"
     icon = "≈"
 
-    def __init__(self, controller, parent: QWidget | None = None):
+    def __init__(self, controller: InstrumentController, parent: QWidget | None = None):
         super().__init__(controller, parent)
 
         # ---- status row
         status = QHBoxLayout()
         status.addWidget(self.label("mod.active"))
-        self.active = QLabel(objectName="badge")
+        self.active = QLabel()
+        self.active.setObjectName("badge")
         status.addWidget(self.active)
         status.addStretch(1)
         self.read_button = self.bind(QPushButton(), "common.read")
@@ -47,7 +62,7 @@ class ModulationPage(BasePage):
         self.tabs.setDocumentMode(True)
         self.tabs.tabBar().setDrawBase(False)
         self.content_layout.addWidget(self.tabs)
-        self._tab_keys = []
+        self._tab_keys: list[str] = []
         self._build_am()
         self._build_fm()
         self._build_fsk()
@@ -70,7 +85,7 @@ class ModulationPage(BasePage):
         self._tab_keys.append(key)
         return page, layout
 
-    def _footer(self, layout: QVBoxLayout, apply_slot) -> tuple[QCheckBox, QPushButton]:
+    def _footer(self, layout: QVBoxLayout, apply_slot: Callable[[], None]) -> tuple[QCheckBox, QPushButton]:
         row = QHBoxLayout()
         enable = self.bind(QCheckBox(), "mod.enable")
         apply_button = self.bind(QPushButton(), "common.apply")
@@ -86,16 +101,17 @@ class ModulationPage(BasePage):
         _page, layout = self._tab("mod.tab.am")
         card = self.card("mod.am.title")
         form = self.form(card)
-        self.am_depth = NumberSpinBox(decimals=1, suffix=" %", keyboardTracking=False)
+        self.am_depth = NumberSpinBox(decimals=1, suffix=" %")
+        self.am_depth.setKeyboardTracking(False)
         self.am_depth.setRange(*Limits.AM_DEPTH)
         self.am_depth.setValue(100.0)
         self.am_shape = TrCombo(MOD_SHAPES)
         self.am_freq = UnitSpinBox(FREQ_UNITS, *Limits.AM_FREQ, 100.0)
-        self.am_source = TrCombo([(AmSource.BOTH, "mod.source.both"), (AmSource.EXTERNAL, "mod.source.ext")])
+        self.am_source = TrCombo([(AmSource.BOTH, "mod.source.both"), (AmSource.EXTERNAL, SOURCE_EXT_KEY)])
         self.add_row(form, "mod.am.depth", self.am_depth)
         self.add_row(form, "mod.int_shape", self.am_shape)
         self.add_row(form, "mod.int_freq", self.am_freq)
-        self.add_row(form, "mod.source", self.am_source)
+        self.add_row(form, SOURCE_LABEL_KEY, self.am_source)
         layout.addWidget(card)
         self.am_enable, _ = self._footer(layout, self._apply_am)
 
@@ -118,10 +134,10 @@ class ModulationPage(BasePage):
         form = self.form(card)
         self.fsk_freq = UnitSpinBox(FREQ_UNITS, *Limits.FSK_FREQ, 100.0)
         self.fsk_rate = UnitSpinBox(FREQ_UNITS, *Limits.FSK_RATE, 10.0)
-        self.fsk_source = TrCombo([(Source.INTERNAL, "mod.source.int"), (Source.EXTERNAL, "mod.source.ext")])
+        self.fsk_source = TrCombo([(Source.INTERNAL, SOURCE_INT_KEY), (Source.EXTERNAL, SOURCE_EXT_KEY)])
         self.add_row(form, "mod.fsk.hop", self.fsk_freq)
         self.add_row(form, "mod.fsk.rate", self.fsk_rate)
-        self.add_row(form, "mod.source", self.fsk_source)
+        self.add_row(form, SOURCE_LABEL_KEY, self.fsk_source)
         layout.addWidget(card)
         self.fsk_enable, _ = self._footer(layout, self._apply_fsk)
 
@@ -132,20 +148,22 @@ class ModulationPage(BasePage):
         cycles_box = QWidget()
         cl = QHBoxLayout(cycles_box)
         cl.setContentsMargins(0, 0, 0, 0)
-        self.burst_cycles = QSpinBox(keyboardTracking=False)
+        self.burst_cycles = QSpinBox()
+        self.burst_cycles.setKeyboardTracking(False)
         self.burst_cycles.setRange(*Limits.BURST_CYCLES)
         self.burst_infinite = self.bind(QCheckBox(), "mod.burst.infinite")
-        self.burst_infinite.toggled.connect(lambda on: self.burst_cycles.setDisabled(on))
+        self.burst_infinite.toggled.connect(self.burst_cycles.setDisabled)
         cl.addWidget(self.burst_cycles, 1)
         cl.addWidget(self.burst_infinite)
-        self.burst_phase = NumberSpinBox(decimals=1, suffix=" °", keyboardTracking=False)
+        self.burst_phase = NumberSpinBox(decimals=1, suffix=" °")
+        self.burst_phase.setKeyboardTracking(False)
         self.burst_phase.setRange(*Limits.BURST_PHASE)
         self.burst_rate = UnitSpinBox(FREQ_UNITS, *Limits.BURST_RATE, 100.0)
-        self.burst_source = TrCombo([(Source.INTERNAL, "mod.source.int"), (Source.EXTERNAL, "mod.source.ext")])
+        self.burst_source = TrCombo([(Source.INTERNAL, SOURCE_INT_KEY), (Source.EXTERNAL, SOURCE_EXT_KEY)])
         self.add_row(form, "mod.burst.cycles", cycles_box)
         self.add_row(form, "mod.burst.phase", self.burst_phase)
         self.add_row(form, "mod.burst.rate", self.burst_rate)
-        self.add_row(form, "mod.source", self.burst_source)
+        self.add_row(form, SOURCE_LABEL_KEY, self.burst_source)
         layout.addWidget(card)
         self.burst_enable, _ = self._footer(layout, self._apply_burst)
 
@@ -178,7 +196,8 @@ class ModulationPage(BasePage):
         self.trigger_button.setProperty("primary", True)
         layout.addWidget(apply_button)
         layout.addWidget(self.trigger_button)
-        hint = QLabel(objectName="hint")
+        hint = QLabel()
+        hint.setObjectName("hint")
         self.bind(hint, "trig.hint")
         self.content_layout.addWidget(card)
         self.content_layout.addWidget(hint)
@@ -188,24 +207,23 @@ class ModulationPage(BasePage):
                              tr("trig.send")))
 
     # ------------------------------------------------------------------ apply
-    def _apply_mode(self, mode: Modulation, enabled: bool, configure, description: str) -> None:
-        def job(dev):
+    def _apply_mode(self, mode: Modulation, enabled: bool, configure: Callable[[HP33120A], None],
+                    description: str) -> None:
+        def job(dev: HP33120A) -> None:
             configure(dev)
-            getattr(dev, {Modulation.AM: "set_am_enabled", Modulation.FM: "set_fm_enabled",
-                          Modulation.FSK: "set_fsk_enabled", Modulation.BURST: "set_burst_enabled",
-                          Modulation.SWEEP: "set_sweep_enabled"}[mode])(enabled)  # enable last
+            _SET_ENABLED[mode](dev, enabled)  # enable last
 
-        def done(_result):
+        def done(_result: Any) -> None:
             self.status_message.emit(tr("mod.applied", mode=tr(f"mod.tab.{mode.name.lower()}")))
             self.refresh_requested.emit()
 
         self.run(job, done, description)
 
     def _apply_am(self) -> None:
-        depth, shape, freq, source = (self.am_depth.value(), self.am_shape.value(),
-                                      self.am_freq.value(), self.am_source.value())
+        depth, freq = self.am_depth.value(), self.am_freq.value()
+        shape, source = cast(ModShape, self.am_shape.value()), cast(AmSource, self.am_source.value())
 
-        def configure(dev):
+        def configure(dev: HP33120A) -> None:
             dev.set_am_depth(depth)
             dev.set_am_shape(shape)
             dev.set_am_frequency(freq)
@@ -214,9 +232,10 @@ class ModulationPage(BasePage):
         self._apply_mode(Modulation.AM, self.am_enable.isChecked(), configure, "AM")
 
     def _apply_fm(self) -> None:
-        dev_hz, shape, freq = self.fm_dev.value(), self.fm_shape.value(), self.fm_freq.value()
+        dev_hz, freq = self.fm_dev.value(), self.fm_freq.value()
+        shape = cast(ModShape, self.fm_shape.value())
 
-        def configure(dev):
+        def configure(dev: HP33120A) -> None:
             dev.set_fm_deviation(dev_hz)
             dev.set_fm_shape(shape)
             dev.set_fm_frequency(freq)
@@ -224,9 +243,10 @@ class ModulationPage(BasePage):
         self._apply_mode(Modulation.FM, self.fm_enable.isChecked(), configure, "FM")
 
     def _apply_fsk(self) -> None:
-        freq, rate, source = self.fsk_freq.value(), self.fsk_rate.value(), self.fsk_source.value()
+        freq, rate = self.fsk_freq.value(), self.fsk_rate.value()
+        source = cast(Source, self.fsk_source.value())
 
-        def configure(dev):
+        def configure(dev: HP33120A) -> None:
             dev.set_fsk_frequency(freq)
             dev.set_fsk_rate(rate)
             dev.set_fsk_source(source)
@@ -235,9 +255,10 @@ class ModulationPage(BasePage):
 
     def _apply_burst(self) -> None:
         cycles = None if self.burst_infinite.isChecked() else self.burst_cycles.value()
-        phase, rate, source = self.burst_phase.value(), self.burst_rate.value(), self.burst_source.value()
+        phase, rate = self.burst_phase.value(), self.burst_rate.value()
+        source = cast(Source, self.burst_source.value())
 
-        def configure(dev):
+        def configure(dev: HP33120A) -> None:
             dev.set_burst_cycles(cycles)
             dev.set_burst_phase(phase)
             dev.set_burst_rate(rate)
@@ -247,9 +268,9 @@ class ModulationPage(BasePage):
 
     def _apply_sweep(self) -> None:
         start, stop = self.sweep_start.value(), self.sweep_stop.value()
-        spacing, time_s = self.sweep_spacing.value(), self.sweep_time.value()
+        spacing, time_s = cast(SweepSpacing, self.sweep_spacing.value()), self.sweep_time.value()
 
-        def configure(dev):
+        def configure(dev: HP33120A) -> None:
             dev.set_sweep_start(start)
             dev.set_sweep_stop(stop)
             dev.set_sweep_spacing(spacing)
@@ -258,12 +279,12 @@ class ModulationPage(BasePage):
         self._apply_mode(Modulation.SWEEP, self.sweep_enable.isChecked(), configure, "Sweep")
 
     def _apply_trigger(self) -> None:
-        source = self.trigger_source.value()
+        source = cast(TriggerSource, self.trigger_source.value())
         self.run(lambda d: d.set_trigger_source(source),
                  lambda _: self.status_message.emit(tr("trig.applied")), tr("trig.title"))
 
     def _all_off(self) -> None:
-        def done(_result):
+        def done(_result: Any) -> None:
             self.status_message.emit(tr("mod.all_off_done"))
             self.refresh_requested.emit()
 
@@ -279,31 +300,31 @@ class ModulationPage(BasePage):
             self.tabs.setTabText(index, tr(key))
         self._set_active(getattr(self, "_active_mode", Modulation.NONE))
 
-    def apply_state(self, s: InstrumentState) -> None:
-        self.am_enable.setChecked(s.am_enabled)
-        self.am_depth.setValue(s.am_depth)
-        self.am_shape.set_value(s.am_shape)
-        self.am_freq.setValue(s.am_frequency)
-        self.am_source.set_value(s.am_source)
-        self.fm_enable.setChecked(s.fm_enabled)
-        self.fm_dev.setValue(s.fm_deviation)
-        self.fm_shape.set_value(s.fm_shape)
-        self.fm_freq.setValue(s.fm_frequency)
-        self.fsk_enable.setChecked(s.fsk_enabled)
-        self.fsk_freq.setValue(s.fsk_frequency)
-        self.fsk_rate.setValue(s.fsk_rate)
-        self.fsk_source.set_value(s.fsk_source)
-        self.burst_enable.setChecked(s.burst_enabled)
-        self.burst_infinite.setChecked(s.burst_cycles is None)
-        if s.burst_cycles is not None:
-            self.burst_cycles.setValue(s.burst_cycles)
-        self.burst_phase.setValue(s.burst_phase)
-        self.burst_rate.setValue(s.burst_rate)
-        self.burst_source.set_value(s.burst_source)
-        self.sweep_enable.setChecked(s.sweep_enabled)
-        self.sweep_start.setValue(s.sweep_start)
-        self.sweep_stop.setValue(s.sweep_stop)
-        self.sweep_spacing.set_value(s.sweep_spacing)
-        self.sweep_time.setValue(s.sweep_time)
-        self.trigger_source.set_value(s.trigger_source)
-        self._set_active(s.active_modulation)
+    def apply_state(self, state: InstrumentState) -> None:
+        self.am_enable.setChecked(state.am_enabled)
+        self.am_depth.setValue(state.am_depth)
+        self.am_shape.set_value(state.am_shape)
+        self.am_freq.setValue(state.am_frequency)
+        self.am_source.set_value(state.am_source)
+        self.fm_enable.setChecked(state.fm_enabled)
+        self.fm_dev.setValue(state.fm_deviation)
+        self.fm_shape.set_value(state.fm_shape)
+        self.fm_freq.setValue(state.fm_frequency)
+        self.fsk_enable.setChecked(state.fsk_enabled)
+        self.fsk_freq.setValue(state.fsk_frequency)
+        self.fsk_rate.setValue(state.fsk_rate)
+        self.fsk_source.set_value(state.fsk_source)
+        self.burst_enable.setChecked(state.burst_enabled)
+        self.burst_infinite.setChecked(state.burst_cycles is None)
+        if state.burst_cycles is not None:
+            self.burst_cycles.setValue(state.burst_cycles)
+        self.burst_phase.setValue(state.burst_phase)
+        self.burst_rate.setValue(state.burst_rate)
+        self.burst_source.set_value(state.burst_source)
+        self.sweep_enable.setChecked(state.sweep_enabled)
+        self.sweep_start.setValue(state.sweep_start)
+        self.sweep_stop.setValue(state.sweep_stop)
+        self.sweep_spacing.set_value(state.sweep_spacing)
+        self.sweep_time.setValue(state.sweep_time)
+        self.trigger_source.set_value(state.trigger_source)
+        self._set_active(state.active_modulation)

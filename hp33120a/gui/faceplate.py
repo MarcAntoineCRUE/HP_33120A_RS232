@@ -6,13 +6,17 @@ The widget only draws and reports mouse / keyboard input (``key_pressed``, ``kno
 the behaviour lives in ``core/frontpanel.py``.
 """
 
+# pylint: disable=no-member
+# (pylint cannot see PySide6 Signal.connect; E1101 is a tool false positive in this module)
+
 from __future__ import annotations
 
 import math
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
-    QBrush, QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient,
+    QBrush, QColor, QFont, QKeyEvent, QLinearGradient, QMouseEvent, QPainter, QPainterPath, QPaintEvent, QPen,
+    QRadialGradient, QWheelEvent,
 )
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
@@ -63,7 +67,7 @@ def segment_lines(x: float, y: float, w: float, h: float) -> dict[str, tuple[QPo
     x0, x1, xm = x + 2, x + w - 2, x + w / 2
     y0, y1, ym = y + 2, y + h - 2, y + h / 2
 
-    def seg(ax, ay, bx, by):
+    def seg(ax: float, ay: float, bx: float, by: float) -> tuple[QPointF, QPointF]:
         return QPointF(ax, ay), QPointF(bx, by)
 
     return {
@@ -77,10 +81,10 @@ def segment_lines(x: float, y: float, w: float, h: float) -> dict[str, tuple[QPo
     }
 
 
-def split_cells(text: str) -> tuple[list[tuple[str, bool]], list[int]]:
+def split_cells(text: str) -> tuple[list[tuple[str, str]], list[int]]:
     """Text -> display cells ((char, dot) ...). '.' and ',' share the cell of the character before them.
     Also returns, for every character of ``text``, the cell it lives in."""
-    cells: list[list] = []
+    cells: list[list[str]] = []
     owner: list[int] = []
     for ch in text:
         if ch in ".," and cells and not cells[-1][1]:
@@ -123,8 +127,21 @@ KEYS: list[KeyDef] = [
     KeyDef(Key.RIGHT, 752.0, 298.0, 38, 30, icon="right"),
     KeyDef(Key.LEFT, 752.0, 343.0, 38, 30, icon="left"),
 ]
-UNIT_LABELS = (("MHz", "m Vpp"), ("kHz", "m Vrms"), ("Hz", "dBm"), ("Back Space", "Recall Menu"))
+BACK_SPACE = "Back Space"
+UNIT_LABELS = (("MHz", "m Vpp"), ("kHz", "m Vrms"), ("Hz", "dBm"), (BACK_SPACE, "Recall Menu"))
+TYPED_KEY_NAMES: dict[int, str] = {
+    Qt.Key.Key_Up: "up", Qt.Key.Key_Down: "down", Qt.Key.Key_Left: "left", Qt.Key.Key_Right: "right",
+    Qt.Key.Key_Return: "enter", Qt.Key.Key_Enter: "enter", Qt.Key.Key_Escape: "escape",
+    Qt.Key.Key_Backspace: "backspace",
+}
 POWER_RECT = QRectF(30, 248, 47, 47)
+
+
+_WAVE_POLYLINES: dict[str, list[tuple[float, float]]] = {
+    "squ": [(0, 1), (0, 0), (0.5, 0), (0.5, 1), (1, 1)],
+    "tri": [(0, 0.5), (0.25, 0), (0.75, 1), (1, 0.5)],
+    "ramp": [(0, 1), (0.7, 0), (0.7, 1), (1, 1)],
+}
 
 
 def wave_path(kind: str, rect: QRectF) -> QPainterPath:
@@ -132,25 +149,15 @@ def wave_path(kind: str, rect: QRectF) -> QPainterPath:
     x, y, w, h = rect.x(), rect.y(), rect.width(), rect.height()
     path = QPainterPath()
     if kind == "sin":
-        for i in range(0, 41):
-            t = i / 40
-            pt = QPointF(x + w * t, y + h / 2 - math.sin(t * 2 * math.pi) * h / 2)
-            path.moveTo(pt) if i == 0 else path.lineTo(pt)
-    elif kind == "squ":
-        pts = [(0, 1), (0, 0), (0.5, 0), (0.5, 1), (1, 1)]
-        for i, (u, v) in enumerate(pts):
-            pt = QPointF(x + w * u, y + h * v)
-            path.moveTo(pt) if i == 0 else path.lineTo(pt)
-    elif kind == "tri":
-        pts = [(0, 0.5), (0.25, 0), (0.75, 1), (1, 0.5)]
-        for i, (u, v) in enumerate(pts):
-            pt = QPointF(x + w * u, y + h * v)
-            path.moveTo(pt) if i == 0 else path.lineTo(pt)
-    else:  # ramp
-        pts = [(0, 1), (0.7, 0), (0.7, 1), (1, 1)]
-        for i, (u, v) in enumerate(pts):
-            pt = QPointF(x + w * u, y + h * v)
-            path.moveTo(pt) if i == 0 else path.lineTo(pt)
+        unit_points = [(i / 40, 0.5 - math.sin(i / 40 * 2 * math.pi) / 2) for i in range(41)]
+    else:
+        unit_points = _WAVE_POLYLINES.get(kind, _WAVE_POLYLINES["ramp"])
+    for i, (u, v) in enumerate(unit_points):
+        pt = QPointF(x + w * u, y + h * v)
+        if i == 0:
+            path.moveTo(pt)
+        else:
+            path.lineTo(pt)
     return path
 
 
@@ -217,7 +224,7 @@ class FaceplateWidget(QWidget):
         if d.cursor or d.flash_text or d.flashing:
             self.update()
 
-    def mousePressEvent(self, event) -> None:
+    def mousePressEvent(self, event: QMouseEvent) -> None:
         self.setFocus()
         if event.button() != Qt.MouseButton.LeftButton:
             return
@@ -237,7 +244,7 @@ class FaceplateWidget(QWidget):
     def _angle(self, pt: QPointF) -> float:
         return math.degrees(math.atan2(pt.y() - KNOB_CENTER.y(), pt.x() - KNOB_CENTER.x()))
 
-    def mouseMoveEvent(self, event) -> None:
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if not self._dragging_knob:
             return
         angle = self._angle(self.to_logical(event.position()))
@@ -254,7 +261,7 @@ class FaceplateWidget(QWidget):
             self.knob_turned.emit(step)
         self.update()
 
-    def mouseReleaseEvent(self, event) -> None:
+    def mouseReleaseEvent(self, _event: QMouseEvent) -> None:
         self._dragging_knob = False
         key, self._down = self._down, None
         self._long.stop()
@@ -268,26 +275,23 @@ class FaceplateWidget(QWidget):
             self.key_pressed.emit(self._down.key.value, True)
             self.update()
 
-    def wheelEvent(self, event) -> None:
+    def wheelEvent(self, event: QWheelEvent) -> None:
         steps = event.angleDelta().y() / 120
         if steps:
             self._turn(KNOB_STEP_DEGREES * (1 if steps > 0 else -1) * min(abs(steps), 5))
         event.accept()
 
-    def keyPressEvent(self, event) -> None:
-        names = {Qt.Key.Key_Up: "up", Qt.Key.Key_Down: "down", Qt.Key.Key_Left: "left", Qt.Key.Key_Right: "right",
-                 Qt.Key.Key_Return: "enter", Qt.Key.Key_Enter: "enter", Qt.Key.Key_Escape: "escape",
-                 Qt.Key.Key_Backspace: "backspace"}
+    def keyPressEvent(self, event: QKeyEvent) -> None:
         text = event.text()
-        if event.key() in names:
-            self.typed.emit(names[event.key()])
+        if event.key() in TYPED_KEY_NAMES:
+            self.typed.emit(TYPED_KEY_NAMES[event.key()])
         elif text and text in "0123456789.-,":
             self.typed.emit("." if text == "," else text)
         else:
             super().keyPressEvent(event)
 
     # ------------------------------------------------------------------ painting
-    def paintEvent(self, _event) -> None:
+    def paintEvent(self, _event: QPaintEvent) -> None:
         p = QPainter(self)
         p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing)
         self._metrics()
@@ -316,7 +320,7 @@ class FaceplateWidget(QWidget):
         return f
 
     def _text(self, p: QPainter, text: str, rect: QRectF, color: QColor, size: float, bold: bool = False,
-              align=Qt.AlignmentFlag.AlignCenter) -> None:
+              align: Qt.AlignmentFlag = Qt.AlignmentFlag.AlignCenter) -> None:
         p.setFont(self._font(size, bold))
         p.setPen(color)
         p.drawText(rect, int(align), text)
@@ -348,12 +352,14 @@ class FaceplateWidget(QWidget):
         for index in range(DISPLAY_CELLS):
             x = CELLS_ORIGIN.x() + index * CELL_PITCH
             char, dot = cells[index] if index < len(cells) else (" ", "")
-            lit = set(GLYPHS.get(char, "")) if not (index in hidden or (d.flash_text and flash_off)) else set()
-            self._draw_glyph(p, x, CELLS_ORIGIN.y(), lit, bool(dot) and index not in hidden and not (d.flash_text and flash_off),
-                             dot == ",", d.off)
+            blanked = index in hidden or bool(d.flash_text and flash_off)
+            lit: set[str] = set() if blanked else set(GLYPHS.get(char, ""))
+            self._draw_glyph(p, x, CELLS_ORIGIN.y(), lit, bool(dot) and not blanked, dot == ",", d.off)
         if d.wave and not d.off:
             self._draw_wave_annunciator(p, d.wave)
-        # annunciators
+        self._paint_annunciators(p, d, flash_off)
+
+    def _paint_annunciators(self, p: QPainter, d: Display, flash_off: bool) -> None:
         names = ANNUNCIATORS
         width = (CELLS_ORIGIN.x() + DISPLAY_CELLS * CELL_PITCH - CELLS_ORIGIN.x() + 40) / len(names)
         for i, name in enumerate(names):
@@ -458,10 +464,10 @@ class FaceplateWidget(QWidget):
         for k, (top, bottom) in zip((KEYS[14], KEYS[15], KEYS[16], KEYS[17]), UNIT_LABELS):
             y = k.rect.center().y()
             p.setPen(QPen(QColor("#b2b1a8"), 1))
-            if top != "Back Space":
+            if top != BACK_SPACE:
                 p.drawLine(QPointF(797, y + 17), QPointF(866, y + 17))
             self._text(p, top, QRectF(796, y - 15, 74, 13), GRAY_TEXT, 10, False, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-            self._text(p, bottom, QRectF(796, y - 2, 74, 13), SHIFT_BLUE if top == "Back Space" else GRAY_TEXT, 10, False,
+            self._text(p, bottom, QRectF(796, y - 2, 74, 13), SHIFT_BLUE if top == BACK_SPACE else GRAY_TEXT, 10, False,
                        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         for k in KEYS[:12]:
             r = k.rect
@@ -518,7 +524,7 @@ class FaceplateWidget(QWidget):
         p.drawPolygon([QPointF(28, 330), QPointF(36, 330), QPointF(32, 325)])
 
     def _paint_connectors(self, p: QPainter) -> None:
-        for cy, name in ((234.0, "SYNC"), (325.0, "OUTPUT")):
+        for cy in (234.0, 325.0):                                # SYNC and OUTPUT connectors
             c = QPointF(916, cy)
             ring = QRadialGradient(c - QPointF(6, 8), 40)
             ring.setColorAt(0, QColor("#f2f2ee"))

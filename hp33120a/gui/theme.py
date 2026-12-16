@@ -27,16 +27,19 @@ PALETTES: dict[str, dict[str, str]] = {
     },
 }
 
-_current = "dark"
+class _ThemeState:
+    """Name of the active palette (a holder, so that ``apply_theme`` needs no ``global``)."""
+
+    name = "dark"
 
 
 def current_name() -> str:
-    return _current
+    return _ThemeState.name
 
 
 def color(role: str) -> QColor:
     """Theme color for custom painted widgets."""
-    return QColor(PALETTES[_current][role])
+    return QColor(PALETTES[_ThemeState.name][role])
 
 
 _QSS = Template(r"""
@@ -151,9 +154,8 @@ QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 
 
 def apply_theme(app: QApplication, name: str) -> None:
-    global _current
-    _current = name if name in PALETTES else "dark"
-    p = PALETTES[_current]
+    _ThemeState.name = name if name in PALETTES else "dark"
+    p = PALETTES[_ThemeState.name]
 
     app.setStyle("Fusion")
     pal = QPalette()

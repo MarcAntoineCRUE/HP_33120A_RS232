@@ -11,9 +11,11 @@ import math
 import re
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Sequence
+from typing import Sequence, TypeVar
 
 from .transport import Transport
+
+_E = TypeVar("_E", bound=StrEnum)
 
 INF_RESPONSE = 9.9e37  # value returned by the instrument for "INFinity"
 
@@ -166,7 +168,7 @@ class InstrumentState:
     fsk_rate: float = 10.0
     fsk_source: Source = Source.INTERNAL
     burst_enabled: bool = False
-    burst_cycles: int | None = 1  # None = infinite
+    burst_cycles: int | None = 1  # None means infinite
     burst_phase: float = 0.0
     burst_rate: float = 100.0
     burst_source: Source = Source.INTERNAL
@@ -205,10 +207,10 @@ def _onoff(enabled: bool) -> str:
     return "ON" if enabled else "OFF"
 
 
-def _enum(enum_cls, response: str):
+def _enum(enum_cls: type[_E], response: str) -> _E:
     """Map an instrument response (short or long form) to an enum member."""
     text = response.strip().strip('"').upper()
-    for member in enum_cls:
+    for member in enum_cls.__members__.values():
         if text == member.value or text.startswith(member.value):
             return member
     raise ValueError(f"Unexpected response {response!r} for {enum_cls.__name__}")
@@ -284,7 +286,7 @@ class HP33120A:
 
     def read_errors(self, max_count: int = 30) -> list[InstrumentErrorEntry]:
         """Empty the error queue (max 20 entries in the instrument)."""
-        errors = []
+        errors: list[InstrumentErrorEntry] = []
         for _ in range(max_count):
             entry = self.read_error()
             if entry.code == 0:

@@ -140,7 +140,8 @@ hp33120a/
     builder_widgets.py      signal builder: catalog, timeline, effect chain, properties panel (drag and drop)
     tour.py                 Help > Guided tour: spotlight overlay + the list of steps (STEPS)
     theme.py                dark / light palettes + stylesheet
-    settings.py             persisted preferences (QSettings)
+    settings.py             persisted preferences (QSettings) + window placement (window.json)
+    window_state.py         window position, size and screen, saved as JSON and restored at start
     pages/                  one file per page (BasePage subclass)
   i18n/
     translator.py           live translation, tr("key")
@@ -209,7 +210,9 @@ The installer:
 - installs **per user** into `%LOCALAPPDATA%\Programs\HP 33120A Controller` (AppData), **without administrator rights**,
 - creates a Start menu shortcut (desktop shortcut optional),
 - is in English or French, and the application first starts in the installer's language,
-- registers an uninstaller (Settings → Apps), which also removes the saved preferences.
+- registers an uninstaller (Settings → Apps). It asks whether to also delete your personal data (see
+  [Personal data](#personal-data-and-uninstall)); a silent uninstall (`/VERYSILENT`) keeps it unless
+  `/REMOVEUSERDATA` is added.
 
 ### MSI package (managed deployment)
 
@@ -226,8 +229,28 @@ msiexec /i HP33120A_Controller_<version>.msi INSTALLFOLDER="D:\HP" /qn # custom 
 msiexec /x HP33120A_Controller_<version>.msi /qn                       # silent uninstall
 ```
 
+```powershell
+msiexec /x HP33120A_Controller_<version>.msi REMOVEUSERDATA=1 /qn     # silent uninstall that also deletes the user data
+```
+
+The uninstall dialog offers the same choice as the Inno Setup uninstaller (see below); a silent uninstall keeps the data
+unless `REMOVEUSERDATA=1` is given.
+
 Don't install both the MSI and the Inno Setup installer on the same PC. They are independent
-installations. Saved preferences (per-user registry) are not removed by the MSI uninstall.
+installations.
+
+### Personal data and uninstall
+
+The application writes two things outside its install folder, in the profile of the user who runs it:
+
+| What                                                           | Where                                                                                  |
+| -------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| Preferences (language, theme, connection, serial settings)     | registry `HKEY_CURRENT_USER\Software\HP33120A-Controller`                              |
+| Window position, size and screen; model library (`models\*.hpsig`) | `%APPDATA%\HP33120A-Controller\HP 33120A Controller\` (`window.json`, `models\`)    |
+
+Both uninstallers (Inno Setup `.exe` and MSI) show a prompt that offers to delete them: **kept by default**, so that
+reinstalling or upgrading keeps your settings and models. An upgrade never deletes them. Only the data of the user running
+the uninstall is touched, never other users' profiles.
 
 The compiled application uses the _Direct serial_ interface by default, so the target PC needs no
 Python, no VISA and no extra runtime. Only the USB adapter's driver is needed.

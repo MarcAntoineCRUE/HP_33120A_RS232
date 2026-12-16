@@ -1,20 +1,21 @@
-"""Persistent user preferences (Windows registry via QSettings)."""
+"""Persistent user preferences: QSettings (Windows registry) for the options, a JSON file for the window placement."""
 
 from __future__ import annotations
 
 import json
 
-from PySide6.QtCore import QByteArray, QSettings
+from PySide6.QtCore import QSettings
 
 from ..core.transport import Backend, SerialSettings
 from ..i18n.translator import Translator
+from .window_state import WindowState
 
 
 class AppSettings:
-    def __init__(self):
+    def __init__(self) -> None:
         self._s = QSettings("HP33120A-Controller", "HP33120A-Controller")
 
-    def _get(self, key: str, default):
+    def _get(self, key: str, default: object) -> object:
         value = self._s.value(key, default)
         return default if value is None else value
 
@@ -56,7 +57,9 @@ class AppSettings:
     @property
     def serial(self) -> SerialSettings:
         try:
-            return SerialSettings.from_dict(json.loads(str(self._get("connection/serial", "{}"))))
+            return SerialSettings.from_dict(
+                json.loads(str(self._get("connection/serial", "{}")))
+            )
         except json.JSONDecodeError:
             return SerialSettings()
 
@@ -65,10 +68,10 @@ class AppSettings:
         self._s.setValue("connection/serial", json.dumps(settings.to_dict()))
 
     @property
-    def geometry(self) -> QByteArray | None:
-        value = self._s.value("ui/geometry")
-        return value if isinstance(value, QByteArray) else None
+    def window_state(self) -> WindowState | None:
+        """Position, size, maximised state and screen of the main window (``window.json`` in the user data folder)."""
+        return WindowState.load()
 
-    @geometry.setter
-    def geometry(self, data: QByteArray) -> None:
-        self._s.setValue("ui/geometry", data)
+    @window_state.setter
+    def window_state(self, state: WindowState) -> None:
+        state.save()

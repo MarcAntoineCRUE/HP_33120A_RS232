@@ -36,28 +36,28 @@ KEY_RE = re.compile(r'"((?:common|nav|menu|conn|serial|status|shape|modshape|pre
                     r'\.[a-z0-9_.]+)"')
 
 
-def load(code):
+def load(code: str) -> dict[str, str]:
     return json.loads((LOCALES / f"{code}.json").read_text(encoding="utf-8"))
 
 
-def used_keys():
+def used_keys() -> set[str]:
     keys = set(DYNAMIC)
     for path in ROOT.rglob("*.py"):
         keys.update(KEY_RE.findall(path.read_text(encoding="utf-8")))
     return keys
 
 
-def test_all_used_keys_exist():
+def test_all_used_keys_exist() -> None:
     for code in ("en", "fr"):
         missing = sorted(used_keys() - set(load(code)))
         assert not missing, f"{code}.json missing: {missing}"
 
 
-def test_languages_have_same_keys():
+def test_languages_have_same_keys() -> None:
     assert set(load("en")) == set(load("fr"))
 
 
-def test_placeholders_match():
+def test_placeholders_match() -> None:
     en, fr = load("en"), load("fr")
     for key, text in en.items():
         assert set(re.findall(r"{(\w+)}", text)) == set(re.findall(r"{(\w+)}", fr[key])), key

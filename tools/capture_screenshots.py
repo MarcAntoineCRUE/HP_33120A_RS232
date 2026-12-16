@@ -12,36 +12,96 @@ from __future__ import annotations
 import shutil
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
+from typing import TypeVar
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import QCoreApplication, QElapsedTimer, QPoint, Qt  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtCore import QCoreApplication, QElapsedTimer  # noqa: E402
+from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 from hp33120a.core import composer as cp  # noqa: E402
 from hp33120a.core.controller import InstrumentController  # noqa: E402
-from hp33120a.core.instrument import Shape, VoltageUnit  # noqa: E402
+from hp33120a.core.instrument import HP33120A, Shape, VoltageUnit  # noqa: E402
+from hp33120a.core import waveform as wf  # noqa: E402
 from hp33120a.core.transport import SIM_RESOURCE, Backend, SerialSettings  # noqa: E402
 from hp33120a.gui import theme  # noqa: E402
 from hp33120a.gui.main_window import MainWindow  # noqa: E402
 from hp33120a.gui.pages import (  # noqa: E402
-    ArbitraryPage, BuilderPage, EditorPage, FrontPanelPage, ModulationPage, SystemPage, TerminalPage, WaveformPage,
+    ArbitraryPage, BasePage, BuilderPage, EditorPage, FrontPanelPage, ModulationPage, SystemPage, TerminalPage,
+    WaveformPage,
 )
-from hp33120a.i18n import translator  # noqa: E402
+from hp33120a.gui.settings import AppSettings  # noqa: E402
+from hp33120a.gui.window_state import WindowState  # noqa: E402
+from hp33120a.i18n import translator, tr  # noqa: E402
+
+P = TypeVar("P", bound=BasePage)
 
 OUT = ROOT / "docs" / "images"
 SIZE = (1320, 860)
 
 
-class ScratchSettings:
-    """Same interface as AppSettings, kept in memory."""
+class ScratchSettings(AppSettings):
+    """Same interface as AppSettings, kept in memory (nothing is read from or written to the registry)."""
 
-    language, theme, resource = "en", "dark", SIM_RESOURCE
-    backend = Backend.SIMULATION
-    serial = SerialSettings()
-    geometry = None
+    def __init__(self) -> None:
+        super().__init__()
+        self._language = "en"
+        self._theme = "dark"
+        self._backend = Backend.SIMULATION
+        self._resource = SIM_RESOURCE
+        self._serial = SerialSettings()
+        self._window_state: WindowState | None = None
+
+    @property
+    def language(self) -> str:
+        return self._language
+
+    @language.setter
+    def language(self, code: str) -> None:
+        self._language = code
+
+    @property
+    def theme(self) -> str:
+        return self._theme
+
+    @theme.setter
+    def theme(self, name: str) -> None:
+        self._theme = name
+
+    @property
+    def backend(self) -> Backend:
+        return self._backend
+
+    @backend.setter
+    def backend(self, backend: Backend) -> None:
+        self._backend = backend
+
+    @property
+    def resource(self) -> str:
+        return self._resource
+
+    @resource.setter
+    def resource(self, resource: str) -> None:
+        self._resource = resource
+
+    @property
+    def serial(self) -> SerialSettings:
+        return self._serial
+
+    @serial.setter
+    def serial(self, settings: SerialSettings) -> None:
+        self._serial = settings
+
+    @property
+    def window_state(self) -> WindowState | None:
+        return self._window_state
+
+    @window_state.setter
+    def window_state(self, state: WindowState) -> None:
+        self._window_state = state
 
 
 def pump(ms: int = 150) -> None:
@@ -51,7 +111,7 @@ def pump(ms: int = 150) -> None:
         QCoreApplication.processEvents()
 
 
-def wait_until(predicate, timeout_ms: int = 8000) -> None:
+def wait_until(predicate: Callable[[], bool], timeout_ms: int = 8000) -> None:
     timer = QElapsedTimer()
     timer.start()
     while not predicate():
@@ -66,11 +126,11 @@ def idle(controller: InstrumentController) -> None:
     wait_until(lambda: not controller.is_busy)
 
 
-def page(win: MainWindow, cls):
-    return win._page(cls)
+def page(win: MainWindow, cls: type[P]) -> P:
+    return next(p for p in win.pages if isinstance(p, cls))
 
 
-def show(win: MainWindow, cls) -> None:
+def show(win: MainWindow, cls: type[BasePage]) -> None:
     win.nav.setCurrentRow(win.pages.index(page(win, cls)))
     pump(250)
 
@@ -111,7 +171,7 @@ def main() -> int:
     idle(controller)
 
     # ---- a believable output setting: 10 kHz sine, 2 Vpp
-    def setup(dev):
+    def setup(dev: HP33120A) -> None:
         dev.set_voltage_unit(VoltageUnit.VPP)
         dev.apply(Shape.SINE, 10e3, 2.0, 0.0)
 
@@ -129,13 +189,18 @@ def main() -> int:
     # ---- modulation: AM 80 % with a 100 Hz internal sine
     mod = page(win, ModulationPage)
     show(win, ModulationPage)
-    mod.tabs.setCurrentIndex(mod._tab_keys.index("mod.tab.am"))
+    am_tab = tr("mod.tab.am")
+    am_index = next(i for i in range(mod.tabs.count()) if mod.tabs.tabText(i) == am_tab)
+    mod.tabs.setCurrentIndex(am_index)
     mod.am_depth.setValue(80.0)
     mod.am_enable.setChecked(True)
-    mod._apply_am()
+    apply_text = tr("common.apply")
+    am_widget = mod.tabs.widget(am_index)
+    assert am_widget is not None
+    next(b for b in am_widget.findChildren(QPushButton) if b.text() == apply_text).click()
     idle(controller)
     shot(win, "modulation")
-    mod._all_off()
+    mod.off_button.click()
     idle(controller)
 
     # ---- builder / editor are taller than the default window: give them room
@@ -170,9 +235,7 @@ def main() -> int:
 
     # ---- editor
     editor = page(win, EditorPage)
-    editor._dirty = False
     editor.import_waveform(builder.comp.to_waveform())
-    editor._dirty = False
     show(win, EditorPage)
     win.resize(*TALL)
     pump(400)
@@ -239,9 +302,9 @@ def main() -> int:
     pump(400)
     shot(win, "builder-light-fr")
 
-    for p in win.pages:
-        if hasattr(p, "_dirty"):
-            p._dirty = False
+    # mark the builder and the editor as saved (into the throw-away folder) so closing does not ask to discard
+    builder.save_path(models / f"scratch{cp.FILE_SUFFIX}")
+    editor.save_path(models / f"scratch{wf.FILE_SUFFIX}")
     win.close()
     shutil.rmtree(models, ignore_errors=True)
     return 0

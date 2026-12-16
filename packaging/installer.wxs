@@ -7,6 +7,13 @@
   Silent install:   msiexec /i HP33120A_Controller_0.1.0.msi /qn
   Silent uninstall: msiexec /x HP33120A_Controller_0.1.0.msi /qn
   Custom folder:    msiexec /i ... INSTALLFOLDER="D:\Tools\HP33120A" /qn
+
+  Uninstall and personal data (preferences in HKCU\Software\HP33120A-Controller, folder
+  %APPDATA%\HP33120A-Controller with window.json and the model library):
+    - interactive uninstall (Settings > Apps, or msiexec /x): a dialog offers to delete them (unchecked by default),
+    - silent uninstall keeps them unless REMOVEUSERDATA=1 is passed:
+        msiexec /x HP33120A_Controller_0.1.0.msi REMOVEUSERDATA=1 /qn
+  Only the data of the user who runs the uninstall is removed; other users' profiles are never touched.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
@@ -32,6 +39,9 @@
     <Launch Condition="Installed OR VersionNT &gt;= 1000"
             Message="[ProductName] requires Windows 10 or later." />
 
+    <!-- Set to 1 (checkbox of RemoveDataDlg, or on the command line) to delete the user's personal data on uninstall. -->
+    <Property Id="REMOVEUSERDATA" Value="0" Secure="yes" />
+
     <!-- Install folder dialog only (no license page). -->
     <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
     <UI>
@@ -39,7 +49,48 @@
                Order="2" Condition="NOT Installed" />
       <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg"
                Order="2" />
+
+      <!-- Uninstall: ask about the personal data. Shown from the maintenance dialog (Remove button, Order 5 so that
+           it overrides the default jump to VerifyReadyDlg) and, for "msiexec /x" or Settings > Apps, which skip
+           the maintenance dialogs, by the Show entry below. Never during a silent run or a major upgrade. -->
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="RemoveDataDlg"
+               Order="5" Condition="NOT UPGRADINGPRODUCTCODE" />
+
+      <Dialog Id="RemoveDataDlg" Width="370" Height="270" Title="[ProductName] Setup">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no"
+                 Text="!(loc.InstallDirDlgBannerBitmap)" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="340" Height="15" Transparent="yes" NoPrefix="yes"
+                 Text="{\WixUI_Font_Title}Uninstall [ProductName]" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="340" Height="15" Transparent="yes" NoPrefix="yes"
+                 Text="Choose what to do with your personal data." />
+        <Control Id="Info" Type="Text" X="25" Y="58" Width="320" Height="60" Transparent="yes" NoPrefix="yes"
+                 Text="[ProductName] stores your preferences, the window position and your model library in your user profile (%APPDATA%\HP33120A-Controller and HKEY_CURRENT_USER\Software\HP33120A-Controller). They are kept by default, for example to reinstall later." />
+        <Control Id="RemoveData" Type="CheckBox" X="25" Y="130" Width="320" Height="18" Property="REMOVEUSERDATA"
+                 CheckBoxValue="1" Text="Also delete my preferences and model library" />
+        <Control Id="Remove" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="Uninstall">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes"
+                 Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
     </UI>
+
+    <InstallUISequence>
+      <Show Dialog="RemoveDataDlg" Before="ProgressDlg"
+            Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT PATCH AND UILevel &gt; 3" />
+    </InstallUISequence>
+
+    <!-- Runs as the user who started the uninstall (Impersonate), so %APPDATA% and HKCU are theirs, not SYSTEM's. -->
+    <CustomAction Id="RemoveUserData" Directory="SystemFolder" Impersonate="yes" Execute="deferred" Return="ignore"
+                  ExeCommand="[SystemFolder]cmd.exe /c rmdir /s /q &quot;%APPDATA%\HP33120A-Controller&quot; &amp; reg.exe delete &quot;HKCU\Software\HP33120A-Controller&quot; /f" />
+    <InstallExecuteSequence>
+      <Custom Action="RemoveUserData" Before="RemoveFiles"
+              Condition="REMOVE=&quot;ALL&quot; AND REMOVEUSERDATA=&quot;1&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="HP 33120A Controller">

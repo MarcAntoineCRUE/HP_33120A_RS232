@@ -12,8 +12,8 @@ import struct
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
-from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRectF, Qt
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QImageWriter, QPainter, QPainterPath, QPen
 
 SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 
@@ -26,12 +26,15 @@ def render(size: int) -> bytes:
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(QColor("#2563eb"))
-    p.drawRoundedRect(2 * k, 2 * k, 60 * k, 60 * k, 14 * k, 14 * k)
+    p.drawRoundedRect(QRectF(2 * k, 2 * k, 60 * k, 60 * k), 14 * k, 14 * k)
     path = QPainterPath()
     for i in range(97):
         x = (8 + i / 2) * k
         y = (32 - 14 * math.sin(i / 96 * 2 * math.pi)) * k
-        path.moveTo(x, y) if i == 0 else path.lineTo(x, y)
+        if i == 0:
+            path.moveTo(x, y)
+        else:
+            path.lineTo(x, y)
     p.setPen(QPen(QColor("white"), max(1.5, 5 * k), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
     p.setBrush(Qt.BrushStyle.NoBrush)
     p.drawPath(path)
@@ -40,8 +43,8 @@ def render(size: int) -> bytes:
     data = QByteArray()
     buffer = QBuffer(data)
     buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-    image.save(buffer, "PNG")
-    return bytes(data)
+    QImageWriter(buffer, QByteArray(b"PNG")).write(image)
+    return bytes(data.data())
 
 
 def write_ico(path: Path) -> None:

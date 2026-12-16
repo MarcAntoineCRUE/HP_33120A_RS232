@@ -30,6 +30,13 @@ MESSAGE_SECONDS = 1.6      # short messages: ENTERED, MAX VALUE ...
 TIMEOUT_SECONDS = 10.0     # "appears on the display for approximately 10 seconds"
 UNIT_PLACE = 99            # pseudo cursor position: the "CYC" unit of the burst count
 DISPLAY_CELLS = 12
+MAX_VALUE = "MAX VALUE"
+MIN_VALUE = "MIN VALUE"
+
+
+def _range_message(too_high: bool) -> str:
+    """Display message when a value is out of range (too high -> MAX VALUE, too low -> MIN VALUE)."""
+    return MAX_VALUE if too_high else MIN_VALUE
 
 
 class Key(StrEnum):
@@ -74,6 +81,7 @@ MODULATION_MENU = {
     Modulation.AM: (0, 0), Modulation.FM: (0, 2), Modulation.FSK: (0, 7), Modulation.BURST: (0, 3),
     Modulation.SWEEP: (1, 0),
 }
+_NAVIGATION_KEYS = (Key.UP, Key.DOWN, Key.LEFT, Key.RIGHT, Key.ENTER, Key.ENTER_NUMBER)
 ANNUNCIATORS = ("Adrs", "Rmt", "Trig", "AM", "FM", "Ext", "FSK", "Burst", "Swp", "ERROR", "Offset", "Shift",
                 "Num", "Arb")
 
@@ -88,7 +96,7 @@ class Scale:
 FREQ_SCALES = (Scale(1.0, "Hz"), Scale(1e3, "KHz"), Scale(1e6, "MHz"))
 SEC_SCALES = (Scale(1e-3, "mSEC"), Scale(1.0, "SEC"))
 OFFSET_SCALES = (Scale(1e-3, "mVDC"), Scale(1.0, "VDC"))
-VOLT_SCALES = {
+VOLT_SCALES: dict[VoltageUnit, tuple[Scale, ...]] = {
     VoltageUnit.VPP: (Scale(1e-3, "mVPP"), Scale(1.0, "VPP")),
     VoltageUnit.VRMS: (Scale(1e-3, "mVRMS"), Scale(1.0, "VRMS")),
     VoltageUnit.DBM: (Scale(1.0, "dBm"),),
@@ -104,44 +112,51 @@ class Laid:
     unit_range: tuple[int, int] | None = None   # slice of the unit text (burst count "CYC")
 
 
-def layout(value: float | None, *, scales: tuple[Scale, ...], digits: int, decimals: int, signed: bool,
-           prefix: str, suffix: str, comma: bool) -> Laid:
-    """Format a value the way the front-panel display does (see the examples in the User's Guide)."""
-    if value is None:
-        return Laid(prefix + "INFINITE", [], (len(prefix), len(prefix) + len("INFINITE")))
-    sign = "-" if value < 0 else ("+" if signed else "")
-    a = abs(value)
-    if scales:                                   # auto-ranging: ``digits`` significant digits
-        scale = next((s for s in scales if s.factor == 1.0), scales[0])   # 0 shows as 0.000 V, 0 Hz ...
-        for s in scales:
-            if a >= s.factor * (1 - 1e-9):
-                scale = s
-        index = scales.index(scale)
-        rounded, n_int, dec = 0.0, 1, digits - 1
-        for _ in range(3):
-            m = a / scale.factor
-            n_int = len(str(int(m)))
-            dec = max(digits - n_int, 0)
-            rounded = round(m, dec)
-            if len(str(int(rounded))) > n_int:   # 9.9996 -> 10.000
-                n_int += 1
-                dec = max(digits - n_int, 0)
-                rounded = round(m, dec)
-            if rounded >= 1000 and index + 1 < len(scales):
-                index += 1
-                scale = scales[index]
-                continue
-            break
-        int_part, _, frac = f"{rounded:.{dec}f}".partition(".")
-        base = round(math.log10(scale.factor))
-        unit = scale.text
-    else:                                        # fixed number of digits (counts, percentages ...)
-        dec = decimals
-        width = digits + (dec + 1 if dec else 0)
-        int_part, _, frac = f"{a:0{width}.{dec}f}".partition(".")
-        base = 0
-        unit = suffix
-    text = prefix + sign
+def _sign_text(value: float, signed: bool) -> str:
+    if value < 0:
+        return "-"
+    return "+" if signed else ""
+
+
+def _pick_scale(a: float, scales: tuple[Scale, ...]) -> Scale:
+    """The largest scale that ``a`` reaches (0 shows as 0.000 V, 0 Hz ...)."""
+    scale = next((s for s in scales if math.isclose(s.factor, 1.0)), scales[0])
+    for s in scales:
+        if a >= s.factor * (1 - 1e-9):
+            scale = s
+    return scale
+
+
+def _round_in_scale(a: float, factor: float, digits: int) -> tuple[float, int]:
+    """``a`` expressed in the scale, rounded to ``digits`` significant digits: (value, decimals)."""
+    m = a / factor
+    n_int = len(str(int(m)))
+    dec = max(digits - n_int, 0)
+    rounded = round(m, dec)
+    if len(str(int(rounded))) > n_int:           # 9.9996 -> 10.000
+        dec = max(digits - n_int - 1, 0)
+        rounded = round(m, dec)
+    return rounded, dec
+
+
+def _auto_range(a: float, scales: tuple[Scale, ...], digits: int) -> tuple[str, str, int, str]:
+    """Auto-ranging: ``digits`` significant digits -> (integer part, fraction, place exponent base, unit)."""
+    scale = _pick_scale(a, scales)
+    index = scales.index(scale)
+    rounded, dec = 0.0, digits - 1
+    for _ in range(3):
+        rounded, dec = _round_in_scale(a, scale.factor, digits)
+        if rounded >= 1000 and index + 1 < len(scales):
+            index += 1
+            scale = scales[index]
+            continue
+        break
+    int_part, _, frac = f"{rounded:.{dec}f}".partition(".")
+    return int_part, frac, round(math.log10(scale.factor)), scale.text
+
+
+def _place_digits(text: str, int_part: str, frac: str, base: int, comma: bool) -> tuple[str, list[tuple[int, int]]]:
+    """Append the digits to ``text``; returns the new text and (index, place exponent) of each digit."""
     places: list[tuple[int, int]] = []
     for j, ch in enumerate(int_part):
         places.append((len(text), base + len(int_part) - 1 - j))
@@ -153,6 +168,23 @@ def layout(value: float | None, *, scales: tuple[Scale, ...], digits: int, decim
                 text += ","
             places.append((len(text), base - 1 - k))
             text += ch
+    return text, places
+
+
+def layout(value: float | None, *, scales: tuple[Scale, ...], digits: int, decimals: int, signed: bool,
+           prefix: str, suffix: str, comma: bool) -> Laid:
+    """Format a value the way the front-panel display does (see the examples in the User's Guide)."""
+    if value is None:
+        return Laid(prefix + "INFINITE", [], (len(prefix), len(prefix) + len("INFINITE")))
+    sign = _sign_text(value, signed)
+    a = abs(value)
+    if scales:                                   # auto-ranging: ``digits`` significant digits
+        int_part, frac, base, unit = _auto_range(a, scales, digits)
+    else:                                        # fixed number of digits (counts, percentages ...)
+        width = digits + (decimals + 1 if decimals else 0)
+        int_part, _, frac = f"{a:0{width}.{decimals}f}".partition(".")
+        base, unit = 0, suffix
+    text, places = _place_digits(prefix + sign, int_part, frac, base, comma)
     unit_range = None
     if unit:
         text += " "
@@ -305,11 +337,15 @@ class _Edit:
     deadline: float | None = None
 
 
+def _no_commit(_value: float, _unit: VoltageUnit | None) -> None:
+    """Default ``_Num.commit``: nothing to do."""
+
+
 @dataclass
 class _Num:
     spec: Spec
     buf: str = ""
-    commit: Callable[[float, VoltageUnit | None], None] = lambda v, u: None
+    commit: Callable[[float, VoltageUnit | None], None] = _no_commit
     limits: tuple[float, float] = (-math.inf, math.inf)
 
 
@@ -326,13 +362,54 @@ class _Menu:
     mi: int = 0
     ci: int = 0
     pi: int = 0
-    items: list[str] = field(default_factory=list)   # delete / error lists
+    items: list[str] = field(default_factory=list[str])   # delete / error lists
     edit: _Edit | None = None
     dirty: bool = False
 
 
-Send = Callable[[Callable[[HP33120A], Any], Callable[[Any], None] | None, Callable[[Exception], None] | None, str],
-                None]
+Job = Callable[[HP33120A], Any]                  # runs on the instrument
+Done = Callable[[Any], None]                     # receives the job's result
+Fail = Callable[[Exception], None]
+Send = Callable[[Job, Done | None, Fail | None, str], None]
+
+
+_WAVE_ANNUNCIATORS = {Shape.SINE: "SIN", Shape.SQUARE: "SQU", Shape.TRIANGLE: "TRI", Shape.RAMP: "RAMP"}
+
+
+def _state_annunciators(s: InstrumentState) -> set[str]:
+    """Annunciators that follow the instrument settings alone."""
+    a = {name for flag, name in ((s.am_enabled, "AM"), (s.fm_enabled, "FM"), (s.fsk_enabled, "FSK"),
+                                 (s.burst_enabled, "Burst"), (s.sweep_enabled, "Swp")) if flag}
+    external = ((s.am_enabled and s.am_source is AmSource.EXTERNAL)
+                or (s.fsk_enabled and s.fsk_source is Source.EXTERNAL)
+                or (s.burst_enabled and s.burst_source is Source.EXTERNAL))
+    if external:
+        a.add("Ext")
+    if (s.burst_enabled or s.sweep_enabled) and s.trigger_source is not TriggerSource.IMMEDIATE:
+        a.add("Trig")
+    if s.offset != 0 or s.shape is Shape.DC:
+        a.add("Offset")
+    if s.shape is Shape.USER:
+        a.add("Arb")
+    return a
+
+
+_FREQ_KEY_SCALE = {Key.UP: 1e6, Key.DOWN: 1e3, Key.RIGHT: 1.0}
+_VOLT_KEY_UNIT = {Key.UP: VoltageUnit.VPP, Key.DOWN: VoltageUnit.VRMS, Key.RIGHT: VoltageUnit.DBM}
+
+
+def _key_scale(kind: str, key: Key, milli: bool) -> tuple[float, VoltageUnit | None] | None:
+    """Scale factor and voltage unit selected by a units key; None when the key ends nothing."""
+    if key is Key.ENTER:
+        return None if kind in ("freq", "volt", "sec") else (1.0, None)     # these need units
+    if kind == "freq":
+        return _FREQ_KEY_SCALE[key], None
+    if kind == "volt":
+        unit = _VOLT_KEY_UNIT[key]
+        return (1e-3 if milli and unit is not VoltageUnit.DBM else 1.0), unit
+    if kind in ("offs", "sec"):
+        return (1e-3 if milli else 1.0), None
+    return None                                                              # no units for this parameter
 
 
 class FrontPanel:
@@ -372,12 +449,12 @@ class FrontPanel:
     def _now(self) -> float:
         return self._clock()
 
-    def _submit(self, fn, done, fail, description: str) -> None:
+    def _submit(self, fn: Job, done: Done | None, fail: Fail | None, description: str) -> None:
         """Send a job and keep count of the unanswered ones (see ``load_state``)."""
         self._pending += 1
 
-        def answered(callback):
-            def wrapper(arg):
+        def answered(callback: Callable[[Any], None] | None) -> Callable[[Any], None]:
+            def wrapper(arg: Any) -> None:
                 self._pending = max(0, self._pending - 1)
                 if callback:
                     callback(arg)
@@ -385,7 +462,7 @@ class FrontPanel:
 
         self._send(fn, answered(done), answered(fail), description)
 
-    def _job(self, fn, done=None, description: str = "") -> None:
+    def _job(self, fn: Job, done: Done | None = None, description: str = "") -> None:
         if self.remote and not self.local:
             self._submit(fn, done, None, description)
 
@@ -443,6 +520,11 @@ class FrontPanel:
             self.local = False
             self._submit(lambda dev: dev.remote(), None, None, "Remote")
             self._notify()
+
+    def _need_menu(self) -> _Menu:
+        if self.menu is None:
+            raise RuntimeError("no menu is open")
+        return self.menu
 
     def _reset_ui(self) -> None:
         self.shift = False
@@ -521,66 +603,70 @@ class FrontPanel:
         if key is Key.RECALL and self.pick is not None and self.pick.kind == "recall":
             self.pick = None                                    # "press Recall again to cancel"
             return
-        if self.menu is not None and key not in (Key.UP, Key.DOWN, Key.LEFT, Key.RIGHT, Key.ENTER,
-                                                 Key.ENTER_NUMBER):
-            self.menu = None
-        if self.pick is not None and key not in (Key.UP, Key.DOWN, Key.LEFT, Key.RIGHT, Key.ENTER,
-                                                 Key.ENTER_NUMBER):
-            self.pick = None
-        if key in FUNCTION_KEYS:
-            self._select_dc() if long else self._select_function(FUNCTION_KEYS[key])
+        if key not in _NAVIGATION_KEYS:
+            self.menu = self.pick = None
+        if long and (key in FUNCTION_KEYS or key in (Key.ARB, Key.OFFSET)):
+            self._select_dc()
+        elif key in FUNCTION_KEYS:
+            self._select_function(FUNCTION_KEYS[key])
         elif key is Key.ARB:
-            self._select_dc() if long else self._select_arb(self.selected_arb)
-        elif key is Key.OFFSET:
-            self._select_dc() if long else self._start_modify("offs")
-        elif key is Key.FREQ:
-            self._start_modify("freq")
-        elif key is Key.AMPL:
-            self._start_modify("ampl")
-        elif key is Key.SINGLE:
-            self._single()
-        elif key is Key.RECALL:
-            self._start_pick("recall")
-        elif key is Key.ENTER_NUMBER:
-            self._start_number()
-        elif key is Key.ENTER:
-            self._enter()
+            self._select_arb(self.selected_arb)
+        else:
+            self._key_plain_other(key)
+
+    def _key_plain_other(self, key: Key) -> None:
+        actions: dict[Key, Callable[[], None]] = {
+            Key.OFFSET: lambda: self._start_modify("offs"),
+            Key.FREQ: lambda: self._start_modify("freq"),
+            Key.AMPL: lambda: self._start_modify("ampl"),
+            Key.SINGLE: self._single,
+            Key.RECALL: lambda: self._start_pick("recall"),
+            Key.ENTER_NUMBER: self._start_number,
+            Key.ENTER: self._enter,
+        }
+        action = actions.get(key)
+        if action is not None:
+            action()
         else:
             self._arrow(key)
 
     def _key_shifted(self, key: Key) -> None:
         if key in MODULATION_KEYS:
             self._toggle_modulation(MODULATION_KEYS[key])
-        elif key is Key.ARB:
-            self._start_pick("arb")
-        elif key is Key.FREQ:
-            kind = self.state.active_modulation
-            if kind in (Modulation.AM, Modulation.FM):
-                self._start_modify("am_freq" if kind is Modulation.AM else "fm_freq")
-            else:
-                self._flash("AM/FM ONLY")
-        elif key is Key.AMPL:
-            kind = self.state.active_modulation
-            if kind in (Modulation.AM, Modulation.FM):
-                self._start_modify("am_depth" if kind is Modulation.AM else "fm_dev")
-            else:
-                self._flash("AM/FM ONLY")
-        elif key is Key.OFFSET:
-            if self.state.shape is Shape.SQUARE:
-                self._start_modify("duty")
-            else:
-                self._flash("SQUARE ONLY")
-        elif key is Key.SINGLE:
-            self.state.trigger_source = TriggerSource.IMMEDIATE
-            self._job(lambda dev: dev.set_trigger_source(TriggerSource.IMMEDIATE), None, "Internal trigger")
-        elif key is Key.RECALL:
-            self._start_pick("store")
-        elif key is Key.ENTER_NUMBER:      # Cancel
-            self._cancel()
-        elif key is Key.ENTER:             # Menu On/Off
-            self._toggle_menu()
-        elif key is Key.LEFT:              # Recall Menu
-            self._recall_menu()
+            return
+        actions: dict[Key, Callable[[], None]] = {
+            Key.ARB: lambda: self._start_pick("arb"),
+            Key.FREQ: lambda: self._modify_modulation("am_freq", "fm_freq"),
+            Key.AMPL: lambda: self._modify_modulation("am_depth", "fm_dev"),
+            Key.OFFSET: self._modify_duty,
+            Key.SINGLE: self._internal_trigger,
+            Key.RECALL: lambda: self._start_pick("store"),
+            Key.ENTER_NUMBER: self._cancel,         # Cancel
+            Key.ENTER: self._toggle_menu,           # Menu On/Off
+            Key.LEFT: self._recall_menu,            # Recall Menu
+        }
+        action = actions.get(key)
+        if action is not None:
+            action()
+
+    def _modify_modulation(self, am_spec: str, fm_spec: str) -> None:
+        kind = self.state.active_modulation
+        if kind is Modulation.AM:
+            self._start_modify(am_spec)
+        elif kind is Modulation.FM:
+            self._start_modify(fm_spec)
+        else:
+            self._flash("AM/FM ONLY")
+
+    def _modify_duty(self) -> None:
+        if self.state.shape is Shape.SQUARE:
+            self._start_modify("duty")
+        else:
+            self._flash("SQUARE ONLY")
+
+    def _internal_trigger(self) -> None:
+        self.state.trigger_source = TriggerSource.IMMEDIATE
+        self._job(lambda dev: dev.set_trigger_source(TriggerSource.IMMEDIATE), None, "Internal trigger")
 
     def _cancel(self) -> None:
         self.num = self.pick = None
@@ -752,7 +838,8 @@ class FrontPanel:
                 return Limits.SWEEP_TIME
             case "idx":
                 return (0.0, 3.0) if (self.pick and self.pick.kind == "recall") else (1.0, 3.0)
-        return -math.inf, math.inf
+            case _:
+                return -math.inf, math.inf
 
     def _amplitude_limits(self, unit: VoltageUnit | None = None) -> tuple[float, float]:
         s = self.state
@@ -765,7 +852,11 @@ class FrontPanel:
         lo, hi = lo / crest, hi / crest
         if unit is VoltageUnit.VRMS:
             return lo, hi
-        return tuple(10 * math.log10(v * v / 50 / 1e-3) for v in (lo, hi))   # dBm
+
+        def dbm(v: float) -> float:
+            return 10 * math.log10(v * v / 50 / 1e-3)
+
+        return dbm(lo), dbm(hi)
 
     def _sync(self, edit: _Edit) -> None:
         """A live edit always follows the mirror (read-backs, unit conversions ...)."""
@@ -787,25 +878,30 @@ class FrontPanel:
             return
         step = Decimal(10) ** edit.cursor
         new = float(Decimal(repr(float(edit.value))) + direction * step)
-        lo, hi = self._limits(spec)
-        if new > hi or new < lo:
-            self._flash("MAX VALUE" if new > hi else "MIN VALUE")
-            new = min(max(new, lo), hi)
+        new = self._clamp(new, *self._limits(spec))
         edit.value = int(round(new)) if spec.kind == "count" else new
         self._fit_cursor(edit)
         self._after_edit(edit)
 
+    def _clamp(self, value: float, lo: float, hi: float) -> float:
+        """Limit a value to its range, with a MAX VALUE / MIN VALUE message when it was outside."""
+        if value > hi or value < lo:
+            self._flash(_range_message(value > hi))
+            return min(max(value, lo), hi)
+        return value
+
     def _fit_cursor(self, edit: _Edit) -> None:
         digits = self._lay(edit.spec, edit.value).digits
         places = [p for _, p in digits]
-        if edit.cursor in (None, UNIT_PLACE) or not places or edit.cursor in places:
+        cursor = edit.cursor
+        if cursor is None or cursor == UNIT_PLACE or not places or cursor in places:
             return
-        edit.cursor = min(places, key=lambda p: abs(p - edit.cursor))
+        edit.cursor = min(places, key=lambda p: abs(p - cursor))
 
     def _after_edit(self, edit: _Edit) -> None:
         if edit.live:
             self._apply(edit.spec, edit.value)
-        else:
+        elif self.menu is not None:
             self.menu.dirty = True
 
     def _move_cursor(self, edit: _Edit, direction: int) -> None:
@@ -841,14 +937,13 @@ class FrontPanel:
                 getattr(dev, spec.write)(value)
             return getattr(dev, spec.read)()
 
-        def done(readback) -> None:
+        def done(readback: float | None) -> None:
             self._inflight.discard(spec.id)
             if spec.id in self._latest:
                 self._flush(spec)
                 return
             current = getattr(self.state, spec.attr)
-            if value is not None and readback is not None and abs(readback - value) > 1e-9 * max(1.0, abs(value)):
-                self._flash("MAX VALUE" if readback < value else "MIN VALUE")
+            self._flash_if_clipped(value, readback)
             if current == value:
                 setattr(self.state, spec.attr, readback)
             self._notify()
@@ -858,6 +953,13 @@ class FrontPanel:
             self._latest.pop(spec.id, None)
 
         self._submit(job, done, failed, "Front panel")
+
+    def _flash_if_clipped(self, value: float | None, readback: float | None) -> None:
+        """The instrument answered with another value than the one written: it was out of range."""
+        if value is None or readback is None:
+            return
+        if abs(readback - value) > 1e-9 * max(1.0, abs(value)):
+            self._flash(_range_message(readback < value))
 
     def _apply_amplitude(self, value: float, unit: VoltageUnit | None) -> None:
         """Amplitude with an optional change of units (the units keys), in one job."""
@@ -888,43 +990,54 @@ class FrontPanel:
     # ------------------------------------------------------------------ number entry
     def _start_number(self) -> None:
         if self.menu is not None:
-            edit = self.menu.edit if self.menu.level == 2 else None
-            if edit is None:
+            if not self._number_for_menu(self.menu):
                 return
-
-            def commit(value: float, unit) -> None:
-                edit.value = int(round(value)) if edit.spec.kind == "count" else value
-                self.menu.dirty = True
-                self._fit_cursor(edit)
-
-            self.num = _Num(edit.spec, commit=commit, limits=self._limits(edit.spec))
         elif self.pick is not None and self.pick.kind in ("store", "recall"):
-            pick = self.pick
-
-            def commit(value: float, unit) -> None:
-                pick.index = int(value)
-
-            self.num = _Num(SPECS["idx"], commit=commit, limits=self._limits(SPECS["idx"]))
+            self._number_for_pick(self.pick)
         else:
-            spec = self.edit.spec if self.edit is not None else SPECS[self._effective_view()]
-            if self.edit is None:
-                self.view = spec.id if spec.id in ("freq", "ampl", "offs") else self.view
-
-            def commit(value: float, unit) -> None:
-                if spec.kind == "volt":
-                    self._apply_amplitude(value, unit)
-                else:
-                    self._apply(spec, value)
-                if self.edit is not None and self.edit.spec is spec:
-                    self.edit.value = self._value(spec)
-                    self._fit_cursor(self.edit)
-
-            self.num = _Num(spec, commit=commit, limits=self._limits(spec))
+            self._number_for_view()
         if self.pick is not None:
             self.pick.deadline = self._now() + TIMEOUT_SECONDS
 
+    def _number_for_menu(self, menu: _Menu) -> bool:
+        edit = menu.edit if menu.level == 2 else None
+        if edit is None:
+            return False
+
+        def commit_menu(value: float, _unit: VoltageUnit | None) -> None:
+            edit.value = int(round(value)) if edit.spec.kind == "count" else value
+            menu.dirty = True
+            self._fit_cursor(edit)
+
+        self.num = _Num(edit.spec, commit=commit_menu, limits=self._limits(edit.spec))
+        return True
+
+    def _number_for_pick(self, pick: _Pick) -> None:
+        def commit_pick(value: float, _unit: VoltageUnit | None) -> None:
+            pick.index = int(value)
+
+        self.num = _Num(SPECS["idx"], commit=commit_pick, limits=self._limits(SPECS["idx"]))
+
+    def _number_for_view(self) -> None:
+        spec = self.edit.spec if self.edit is not None else SPECS[self._effective_view()]
+        if self.edit is None:
+            self.view = spec.id if spec.id in ("freq", "ampl", "offs") else self.view
+
+        def commit_view(value: float, unit: VoltageUnit | None) -> None:
+            if spec.kind == "volt":
+                self._apply_amplitude(value, unit)
+            else:
+                self._apply(spec, value)
+            if self.edit is not None and self.edit.spec is spec:
+                self.edit.value = self._value(spec)
+                self._fit_cursor(self.edit)
+
+        self.num = _Num(spec, commit=commit_view, limits=self._limits(spec))
+
     def _type(self, char: str) -> None:
         num = self.num
+        if num is None:
+            return
         if char in "0123456789":
             if len(num.buf) < 12:
                 num.buf += char
@@ -936,6 +1049,8 @@ class FrontPanel:
 
     def _key_number(self, key: Key, shift: bool) -> None:
         num = self.num
+        if num is None:
+            return
         if shift and key is Key.ENTER_NUMBER:                  # Cancel
             self.num = None
         elif shift:
@@ -950,22 +1065,14 @@ class FrontPanel:
 
     def _finish_number(self, key: Key, milli: bool) -> None:
         num = self.num
+        if num is None:
+            return
         kind = num.spec.kind
-        unit: VoltageUnit | None = None
-        if key is Key.ENTER:
-            if kind in ("freq", "volt", "sec"):
-                return                                          # these need units
-            scale = 1.0
-        elif kind == "freq":
-            scale = {Key.UP: 1e6, Key.DOWN: 1e3, Key.RIGHT: 1.0}[key]
-        elif kind == "volt":
-            unit = {Key.UP: VoltageUnit.VPP, Key.DOWN: VoltageUnit.VRMS, Key.RIGHT: VoltageUnit.DBM}[key]
-            scale = 1e-3 if milli and unit is not VoltageUnit.DBM else 1.0
-        elif kind in ("offs", "sec"):
-            scale = 1e-3 if milli else 1.0
-        else:
-            return                                              # no units for this parameter
-        if not num.buf and kind == "volt":
+        scaled = _key_scale(kind, key, milli)
+        if scaled is None:
+            return
+        scale, unit = scaled
+        if not num.buf and unit is not None:
             self.num = None
             self._convert_units(unit)
             return
@@ -973,13 +1080,8 @@ class FrontPanel:
             value = float(num.buf) * scale
         except ValueError:
             return
-        if kind == "volt":
-            lo, hi = self._amplitude_limits(unit)
-        else:
-            lo, hi = num.limits
-        if value > hi or value < lo:
-            self._flash("MAX VALUE" if value > hi else "MIN VALUE")
-            value = min(max(value, lo), hi)
+        lo, hi = self._amplitude_limits(unit) if kind == "volt" else num.limits
+        value = self._clamp(value, lo, hi)
         self.num = None
         num.commit(value, unit)
 
@@ -1012,12 +1114,14 @@ class FrontPanel:
         if kind == "arb":
             self._job(lambda dev: (dev.arb_catalog(), dev.get_selected_arb()), self._on_arbs, "Arb list")
 
-    def _on_arbs(self, result) -> None:
+    def _on_arbs(self, result: tuple[list[str], str | None]) -> None:
         names, selected = result
         self.set_arbs(names, selected)
 
     def _pick_move(self, direction: int, arrows: bool, key: Key | None = None) -> None:
         pick = self.pick
+        if pick is None:
+            return
         pick.deadline = self._now() + TIMEOUT_SECONDS
         if pick.kind == "arb":
             if not arrows or key in (Key.LEFT, Key.RIGHT):
@@ -1028,6 +1132,8 @@ class FrontPanel:
 
     def _pick_execute(self) -> None:
         pick, self.pick = self.pick, None
+        if pick is None:
+            return
         if pick.kind == "arb":
             self._select_arb(self.arb_names[pick.index % len(self.arb_names)])
         elif pick.kind == "store":
@@ -1051,6 +1157,8 @@ class FrontPanel:
 
     def _close_menu(self) -> None:
         menu, self.menu = self.menu, None
+        if menu is None:
+            return
         if menu.level == 2 and menu.mi == SYS_MENU and menu.ci == ERROR_COMMAND:
             self.errors.clear()                                 # reading them removes them
         self._flash("NOT ENTERED" if menu.dirty else "EXITING")
@@ -1068,36 +1176,42 @@ class FrontPanel:
         self.menu = menu
 
     def _cmd(self, menu: _Menu | None = None) -> Cmd:
-        menu = menu or self.menu
+        menu = menu or self._need_menu()
         return MENUS[menu.mi].commands[menu.ci]
 
     def _menu_arrow(self, key: Key) -> None:
-        m = self.menu
+        m = self._need_menu()
         if key in (Key.LEFT, Key.RIGHT):
             self._menu_across(1 if key is Key.RIGHT else -1)
         elif key is Key.DOWN:
-            if m.level == 0:
-                m.level, m.ci = 1, 0
-                self.last_cmd = (m.mi, m.ci)
-            elif m.level == 1:
-                self._enter_parameter()
-            elif m.edit is not None and m.edit.cursor is not None:
-                self._bump(m.edit, -1)
-            else:
-                self._flash("MENU BOTTOM")
+            self._menu_down(m)
         else:                                                   # UP
-            if m.level == 0:
-                self._flash("TOP OF MENU")
-            elif m.level == 1:
-                m.level = 0
-            elif m.edit is not None and m.edit.cursor is not None:
-                self._bump(m.edit, 1)
-            else:
-                m.level = 1
-                m.edit = None
+            self._menu_up(m)
+
+    def _menu_down(self, m: _Menu) -> None:
+        if m.level == 0:
+            m.level, m.ci = 1, 0
+            self.last_cmd = (m.mi, m.ci)
+        elif m.level == 1:
+            self._enter_parameter()
+        elif m.edit is not None and m.edit.cursor is not None:
+            self._bump(m.edit, -1)
+        else:
+            self._flash("MENU BOTTOM")
+
+    def _menu_up(self, m: _Menu) -> None:
+        if m.level == 0:
+            self._flash("TOP OF MENU")
+        elif m.level == 1:
+            m.level = 0
+        elif m.edit is not None and m.edit.cursor is not None:
+            self._bump(m.edit, 1)
+        else:
+            m.level = 1
+            m.edit = None
 
     def _menu_across(self, direction: int) -> None:
-        m = self.menu
+        m = self._need_menu()
         if m.level == 0:
             m.mi = (m.mi + direction) % len(MENUS)
             m.ci = 0
@@ -1112,7 +1226,7 @@ class FrontPanel:
             m.dirty = True
 
     def _menu_knob(self, direction: int) -> None:
-        m = self.menu
+        m = self._need_menu()
         if m.level == 2 and m.edit is not None:
             if m.edit.cursor is not None:
                 self._bump(m.edit, direction)
@@ -1120,7 +1234,7 @@ class FrontPanel:
             self._menu_across(direction)
 
     def _enter_parameter(self) -> None:
-        m = self.menu
+        m = self._need_menu()
         cmd = self._cmd()
         m.level, m.pi, m.edit, m.items, m.dirty = 2, 0, None, [], False
         self.last_cmd = (m.mi, m.ci)
@@ -1140,51 +1254,61 @@ class FrontPanel:
             m.pi = 0 if self.comma else 1
 
     def _menu_execute(self) -> None:
-        m = self.menu
+        m = self._need_menu()
         if m.level < 2:
             return
         cmd = self._cmd()
-        done = True
-        if cmd.kind == "enum":
-            value = cmd.choices[m.pi][1]
-            setattr(self.state, cmd.attr, value)
-            if cmd.attr == "output_load":
-                def job(dev: HP33120A):
-                    dev.set_output_load(value)
-                    return dev.get_amplitude(), dev.get_offset()
-
-                self._job(job, lambda r: (self._set_attr("amplitude", r[0]), self._set_attr("offset", r[1])),
-                          "Output termination")
-            else:
-                self._job(lambda dev: getattr(dev, cmd.write)(value), None, cmd.name)
-        elif cmd.kind == "num" and m.edit is not None:
-            self._apply(m.edit.spec, m.edit.value)
-        elif cmd.kind == "delete":
-            if not m.items:
-                self._flash("NO USER ARB")
-                done = False
-            else:
-                name = m.items[m.pi]
-                self._job(lambda dev: (dev.delete_arb(name), dev.arb_catalog(), dev.get_selected_arb())[1:],
-                          self._on_arbs, "Delete arb")
-        elif cmd.kind == "comma":
-            self.comma = m.pi == 0
-        elif cmd.kind == "test":
+        if cmd.kind == "test":
             self._flash("TESTING", 600.0)
             self.menu = None
             self._job(lambda dev: dev.self_test(), self._on_test, "Self-test")
             return
-        elif cmd.kind in ("info",) or cmd.kind == "rev":
+        if cmd.kind in ("info", "rev"):
             self._flash("LOCAL ONLY" if cmd.kind == "info" else "EXITING")
             self.menu = None
             return
+        if cmd.kind == "enum":
+            self._execute_enum(cmd, m)
+        elif cmd.kind == "num" and m.edit is not None:
+            self._apply(m.edit.spec, m.edit.value)
+        elif cmd.kind == "delete":
+            if not self._execute_delete(m):
+                return
+        elif cmd.kind == "comma":
+            self.comma = m.pi == 0
         elif cmd.kind == "errors":
             self.errors.clear()
-        if done:
-            self._beep()
-            self._flash("ENTERED")
-            self.last_cmd = (m.mi, m.ci)
-            self.menu = None
+        self._beep()
+        self._flash("ENTERED")
+        self.last_cmd = (m.mi, m.ci)
+        self.menu = None
+
+    def _execute_enum(self, cmd: Cmd, m: _Menu) -> None:
+        value = cmd.choices[m.pi][1]
+        setattr(self.state, cmd.attr, value)
+        if cmd.attr != "output_load":
+            self._job(lambda dev: getattr(dev, cmd.write)(value), None, cmd.name)
+            return
+
+        def job(dev: HP33120A):
+            dev.set_output_load(value)
+            return dev.get_amplitude(), dev.get_offset()
+
+        def readback(r: tuple[float, float]) -> None:
+            self._set_attr("amplitude", r[0])
+            self._set_attr("offset", r[1])
+
+        self._job(job, readback, "Output termination")
+
+    def _execute_delete(self, m: _Menu) -> bool:
+        """Delete the selected user arb; False (with a message) when there is none."""
+        if not m.items:
+            self._flash("NO USER ARB")
+            return False
+        name = m.items[m.pi]
+        self._job(lambda dev: (dev.delete_arb(name), dev.arb_catalog(), dev.get_selected_arb())[1:],
+                  self._on_arbs, "Delete arb")
+        return True
 
     def _on_test(self, passed: bool) -> None:
         self._flash("PASS" if passed else "FAIL", 3.0)
@@ -1195,30 +1319,16 @@ class FrontPanel:
     # ------------------------------------------------------------------ display
     def _base_annunciators(self) -> tuple[set[str], str | None]:
         s = self.state
-        a: set[str] = set()
+        a = _state_annunciators(s)
         if self.remote and not self.local:
             a.add("Rmt")
-        for flag, name in ((s.am_enabled, "AM"), (s.fm_enabled, "FM"), (s.fsk_enabled, "FSK"),
-                           (s.burst_enabled, "Burst"), (s.sweep_enabled, "Swp")):
-            if flag:
-                a.add(name)
-        if ((s.am_enabled and s.am_source is AmSource.EXTERNAL) or (s.fsk_enabled and s.fsk_source is Source.EXTERNAL)
-                or (s.burst_enabled and s.burst_source is Source.EXTERNAL)):
-            a.add("Ext")
-        if (s.burst_enabled or s.sweep_enabled) and s.trigger_source is not TriggerSource.IMMEDIATE:
-            a.add("Trig")
-        if s.offset != 0 or s.shape is Shape.DC:
-            a.add("Offset")
-        if s.shape is Shape.USER:
-            a.add("Arb")
         if self.errors:
             a.add("ERROR")
         if self.shift:
             a.add("Shift")
         if self.num is not None:
             a.add("Num")
-        wave = {Shape.SINE: "SIN", Shape.SQUARE: "SQU", Shape.TRIANGLE: "TRI", Shape.RAMP: "RAMP"}.get(s.shape)
-        return a, wave
+        return a, _WAVE_ANNUNCIATORS.get(s.shape)
 
     def display(self) -> Display:
         if not self.remote:
@@ -1272,7 +1382,7 @@ class FrontPanel:
         return None
 
     def _display_menu(self, ann: set[str], flashing: set[str], wave: str | None) -> Display:
-        m = self.menu
+        m = self._need_menu()
         group = MENUS[m.mi]
         if m.level == 0:
             return Display(f"{group.letter}: {group.name}", frozenset(ann), frozenset(), None, False, wave)
@@ -1312,4 +1422,5 @@ class FrontPanel:
                 return self.idn.firmware if self.idn and self.idn.firmware else "UNKNOWN"
             case "info":
                 return self.io_info.get(cmd.name, "LOCAL ONLY")
-        return ""
+            case _:
+                return ""

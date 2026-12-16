@@ -16,7 +16,7 @@ import random
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Any, Callable, Sequence, cast
 
 from .instrument import Limits
 
@@ -25,7 +25,7 @@ FILE_VERSION = 1
 FILE_SUFFIX = ".hpwf"
 DEFAULT_POINTS = 256
 
-_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,7}$")
+_NAME_RE = re.compile(r"^[A-Za-z]\w{0,7}$", re.ASCII)
 
 
 class WaveformFileError(ValueError):
@@ -42,62 +42,72 @@ def clamp(value: float) -> float:
 
 
 # --------------------------------------------------------------------------- generators
-# Each generator maps a phase 0 <= x < 1 to a value in -1 ... +1.
-def _sine(x: float, p: dict) -> float:
+# Each generator maps a phase 0 <= x < 1 (and the "symmetry / duty" percentage) to a value in -1 ... +1.
+Generator = Callable[[float, float], float]
+
+
+def _phase_only(func: Callable[[float], float]) -> Generator:
+    """Adapt a generator that does not depend on the duty parameter."""
+    def generator(x: float, *_duty: float) -> float:
+        return func(x)
+    return generator
+
+
+def _sine(x: float) -> float:
     return math.sin(2 * math.pi * x)
 
 
-def _square(x: float, p: dict) -> float:
-    return 1.0 if x < p["duty"] / 100.0 else -1.0
+def _square(x: float, duty: float) -> float:
+    return 1.0 if x < duty / 100.0 else -1.0
 
 
-def _triangle(x: float, p: dict) -> float:
-    s = min(max(p["duty"] / 100.0, 1e-6), 1 - 1e-6)   # position of the peak
+def _triangle(x: float, duty: float) -> float:
+    s = min(max(duty / 100.0, 1e-6), 1 - 1e-6)   # position of the peak
     return -1 + 2 * x / s if x < s else 1 - 2 * (x - s) / (1 - s)
 
 
-def _ramp(x: float, p: dict) -> float:
+def _ramp(x: float) -> float:
     return 2 * x - 1
 
 
-def _pulse(x: float, p: dict) -> float:
-    return 1.0 if x < p["duty"] / 100.0 else 0.0
+def _pulse(x: float, duty: float) -> float:
+    return 1.0 if x < duty / 100.0 else 0.0
 
 
-def _gaussian(x: float, p: dict) -> float:
-    sigma = max(p["duty"], 1.0) / 100.0 / 4
+def _gaussian(x: float, duty: float) -> float:
+    sigma = max(duty, 1.0) / 100.0 / 4
     return 2 * math.exp(-((x - 0.5) ** 2) / (2 * sigma ** 2)) - 1
 
 
-def _sinc(x: float, p: dict) -> float:
+def _sinc(x: float) -> float:
     t = (x - 0.5) * 16
     return 1.0 if t == 0 else math.sin(math.pi * t) / (math.pi * t)
 
 
-def _exp_rise(x: float, p: dict) -> float:
+def _exp_rise(x: float) -> float:
     return 2 * (1 - math.exp(-5 * x)) / (1 - math.exp(-5)) - 1
 
 
-def _exp_fall(x: float, p: dict) -> float:
+def _exp_fall(x: float) -> float:
     return 2 * (math.exp(-5 * x) - math.exp(-5)) / (1 - math.exp(-5)) - 1
 
 
-def _dc(x: float, p: dict) -> float:
+def _flat(*_args: float) -> float:
     return 0.0
 
 
-GENERATORS: dict[str, Callable[[float, dict], float]] = {
-    "sine": _sine,
+GENERATORS: dict[str, Generator] = {
+    "sine": _phase_only(_sine),
     "square": _square,
     "triangle": _triangle,
-    "ramp": _ramp,
+    "ramp": _phase_only(_ramp),
     "pulse": _pulse,
     "gaussian": _gaussian,
-    "sinc": _sinc,
-    "exp_rise": _exp_rise,
-    "exp_fall": _exp_fall,
-    "noise": _dc,       # handled in generate() (needs a random generator)
-    "flat": _dc,
+    "sinc": _phase_only(_sinc),
+    "exp_rise": _phase_only(_exp_rise),
+    "exp_fall": _phase_only(_exp_fall),
+    "noise": _flat,       # handled in generate() (needs a random generator)
+    "flat": _flat,
 }
 
 #: generators for which the "symmetry / duty" parameter is meaningful
@@ -113,12 +123,11 @@ def generate(kind: str, points: int = DEFAULT_POINTS, cycles: float = 1.0,
     lo, hi = Limits.ARB_POINTS
     if not lo <= points <= hi:
         raise ValueError(f"A waveform needs between {lo} and {hi} points")
-    params = {"duty": duty}
     rng = random.Random(seed)
-    result = []
+    result: list[float] = []
     for i in range(points):
         phase = (i / points) * cycles
-        value = rng.uniform(-1, 1) if kind == "noise" else GENERATORS[kind](phase % 1.0, params)
+        value = rng.uniform(-1, 1) if kind == "noise" else GENERATORS[kind](phase % 1.0, duty)
         result.append(clamp(offset + amplitude * value))
     return result
 
@@ -133,7 +142,7 @@ def resample(values: Sequence[float], count: int) -> list[float]:
         return [0.0] * count
     if n == 1:
         return [values[0]] * count
-    out = []
+    out: list[float] = []
     for i in range(count):
         pos = i * n / count          # periodic: point n is point 0 again
         j = int(pos)
@@ -201,7 +210,7 @@ class ArbWaveform:
         if not all(math.isfinite(p) for p in self.points):
             raise WaveformFileError("The waveform contains invalid (NaN/infinite) values")
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "format": FILE_FORMAT,
             "version": FILE_VERSION,
@@ -214,25 +223,33 @@ class ArbWaveform:
         }
 
     @classmethod
-    def from_dict(cls, data: dict) -> "ArbWaveform":
-        if not isinstance(data, dict) or data.get("format") != FILE_FORMAT:
+    def from_dict(cls, data: object) -> "ArbWaveform":
+        fields = _as_fields(data)
+        if fields is None or fields.get("format") != FILE_FORMAT:
             raise WaveformFileError("Not a 33120A waveform file")
-        if int(data.get("version", 0)) > FILE_VERSION:
+        if int(fields.get("version", 0)) > FILE_VERSION:
             raise WaveformFileError("This file was written by a newer version of the application")
         try:
             wave = cls(
-                name=str(data.get("name", "MYWAVE")),
-                points=[float(p) for p in data["points"]],
-                frequency=float(data.get("frequency", 1000.0)),
-                amplitude=float(data.get("amplitude", 1.0)),
-                offset=float(data.get("offset", 0.0)),
-                description=str(data.get("description", "")),
+                name=str(fields.get("name", "MYWAVE")),
+                points=[float(p) for p in fields["points"]],
+                frequency=float(fields.get("frequency", 1000.0)),
+                amplitude=float(fields.get("amplitude", 1.0)),
+                offset=float(fields.get("offset", 0.0)),
+                description=str(fields.get("description", "")),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise WaveformFileError(f"Corrupted waveform file: {exc}") from exc
         wave.points = [clamp(p) for p in wave.points]
         wave.validate()
         return wave
+
+
+def _as_fields(data: object) -> dict[str, Any] | None:
+    """``data`` as a string-keyed mapping, or None when it is not a dict."""
+    if isinstance(data, dict):
+        return cast("dict[str, Any]", data)
+    return None
 
 
 # --------------------------------------------------------------------------- files
@@ -260,7 +277,7 @@ def load_waveform(path: str | Path) -> ArbWaveform:
         text = path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as exc:
         raise WaveformFileError(f"Cannot read {path.name}: {exc}") from exc
-    name = re.sub(r"[^A-Za-z0-9_]", "", path.stem)[:8]
+    name = re.sub(r"\W", "", path.stem, flags=re.ASCII)[:8]
     if not name or not name[0].isalpha():
         name = ("W" + name)[:8]
     if path.suffix.lower() == ".csv":

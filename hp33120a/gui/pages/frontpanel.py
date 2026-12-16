@@ -1,13 +1,16 @@
 """Front panel: the 33120A keys, knob and display, to operate the instrument like on the bench."""
 
+# pylint: disable=no-member  # pylint cannot see Qt Signal.connect on PySide6's compiled signals
+
 from __future__ import annotations
 
 from PySide6.QtCore import QTimer
+from PySide6.QtGui import QShowEvent
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
 
 from ...core.controller import InstrumentController
-from ...core.frontpanel import FrontPanel, Key
-from ...core.instrument import InstrumentState
+from ...core.frontpanel import Done, Fail, FrontPanel, Job, Key
+from ...core.instrument import IdnInfo, InstrumentState
 from ...core.transport import SerialSettings
 from ...i18n import tr
 from ..faceplate import FaceplateWidget
@@ -31,7 +34,8 @@ class FrontPanelPage(BasePage):
         self.content_layout.addWidget(self.face, 1)
 
         row = QHBoxLayout()
-        self.hint = QLabel(objectName="hint")
+        self.hint = QLabel()
+        self.hint.setObjectName("hint")
         self.hint.setWordWrap(True)
         self.mode_button = QPushButton()
         row.addWidget(self.hint, 1)
@@ -56,7 +60,7 @@ class FrontPanelPage(BasePage):
         self._on_connection(controller.state)
 
     # ------------------------------------------------------------------ plumbing
-    def _send(self, fn, on_done, on_fail, description: str) -> None:
+    def _send(self, fn: Job, on_done: Done | None, on_fail: Fail | None, description: str) -> None:
         self.dirty = True
         self.controller.submit(fn, on_done, description or tr("panel.title"), True, on_fail)
 
@@ -97,7 +101,7 @@ class FrontPanelPage(BasePage):
     def _on_connection(self, state: str) -> None:
         self.panel.set_remote(state == InstrumentController.STATE_CONNECTED)
 
-    def _on_identified(self, idn) -> None:
+    def _on_identified(self, idn: IdnInfo) -> None:
         self.panel.idn = idn
 
     def set_serial_settings(self, settings: SerialSettings) -> None:
@@ -114,7 +118,7 @@ class FrontPanelPage(BasePage):
             self.controller.submit(lambda dev: (dev.arb_catalog(), dev.get_selected_arb()),
                                    lambda r: self.panel.set_arbs(*r), "Arb list", False)
 
-    def showEvent(self, event) -> None:
+    def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
         if self.controller.is_connected:
             self.refresh_requested.emit()         # show what the other pages may have changed

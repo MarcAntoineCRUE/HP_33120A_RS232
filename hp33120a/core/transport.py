@@ -22,7 +22,10 @@ import time
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, fields
 from enum import StrEnum
-from typing import Callable, Protocol
+from typing import TYPE_CHECKING, Any, Callable, Protocol, cast
+
+if TYPE_CHECKING:
+    from pyvisa.resources import MessageBasedResource
 
 log = logging.getLogger(__name__)
 
@@ -58,11 +61,11 @@ class SerialSettings:
     timeout_ms: int = 5000
     write_delay_ms: int = 50  # pause after each write, protects the slow RS-232 parser
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, data: dict | None) -> "SerialSettings":
+    def from_dict(cls, data: dict[str, Any] | None) -> "SerialSettings":
         if not data:
             return cls()
         known = {f.name for f in fields(cls)}
@@ -171,11 +174,14 @@ class VisaTransport:
         self._settings = settings
         self._rm = pyvisa.ResourceManager(VISA_LIBRARY[backend])
         try:
-            inst = self._rm.open_resource(
-                resource,
-                read_termination="\n",
-                write_termination="\n",
-                timeout=settings.timeout_ms,
+            inst = cast(
+                "MessageBasedResource",
+                self._rm.open_resource(
+                    resource,
+                    read_termination="\n",
+                    write_termination="\n",
+                    timeout=settings.timeout_ms,
+                ),
             )
             if isinstance(inst, pyvisa.resources.SerialInstrument):
                 inst.baud_rate = int(settings.baud_rate)
@@ -197,13 +203,13 @@ class VisaTransport:
                 }[settings.flow_control]
                 try:
                     inst.flow_control = flow
-                except Exception as exc:  # some backends refuse some modes
+                except Exception as exc:  # pylint: disable=broad-exception-caught  # some backends refuse some modes
                     log.warning("Flow control %s not supported: %s", settings.flow_control, exc)
                 inst.end_input = constants.SerialTermination.termination_char
         except Exception:
             self._rm.close()
             raise
-        self._inst = inst
+        self._inst: MessageBasedResource = inst
         self.description = f"{resource} ({self._rm.visalib})"
 
     def write(self, command: str, timeout_ms: int | None = None) -> None:
@@ -233,7 +239,7 @@ class VisaTransport:
 
         try:
             self._inst.flush(constants.BufferOperation.discard_receive_buffer)
-        except Exception as exc:
+        except Exception as exc:  # pylint: disable=broad-exception-caught
             log.debug("flush not supported: %s", exc)
 
     def close(self) -> None:
@@ -287,7 +293,7 @@ def check_backend(backend: Backend) -> tuple[bool, str]:
         details = str(rm.visalib)
         rm.close()
         return True, details
-    except Exception as exc:
+    except Exception as exc:  # pylint: disable=broad-exception-caught
         return False, str(exc)
 
 
@@ -320,7 +326,7 @@ def discover_ports(backend: Backend) -> list[PortInfo]:
             if p.device not in description:
                 description = f"{description} ({p.device})"
             ports[resource] = PortInfo(resource, f"{p.device} — {description}", is_adapter)
-    except Exception as exc:
+    except Exception as exc:  # pylint: disable=broad-exception-caught
         log.debug("pyserial port listing failed: %s", exc)
 
     # 2) Whatever the VISA library itself reports (aliases, ports pyserial missed)
@@ -336,7 +342,7 @@ def discover_ports(backend: Backend) -> list[PortInfo]:
                 ports.setdefault(resource, PortInfo(resource, resource, False))
         finally:
             rm.close()
-    except Exception as exc:
+    except Exception as exc:  # pylint: disable=broad-exception-caught
         log.debug("VISA resource listing failed: %s", exc)
 
     return sorted(ports.values(), key=lambda p: (not p.is_adapter, _natural_key(p.resource)))

@@ -1,17 +1,24 @@
 """System functions: identity, reset, self-test, error queue, display, stored states."""
 
+# pylint: disable=no-member  # pylint cannot see Qt Signal.connect on PySide6's compiled signals
+
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any, Callable
 
 from PySide6.QtWidgets import (
     QCheckBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton,
     QSpinBox, QVBoxLayout, QWidget,
 )
 
-from ...core.instrument import IdnInfo, Limits
+from ...core.controller import InstrumentController
+from ...core.instrument import HP33120A, IdnInfo, InstrumentErrorEntry, Limits
 from ...i18n import tr
 from .base import BasePage
+
+KEY_RESET = "sys.reset"
+KEY_SELFTEST = "sys.selftest"
 
 
 class SystemPage(BasePage):
@@ -20,7 +27,7 @@ class SystemPage(BasePage):
     nav_key = "nav.system"
     icon = "⚙"
 
-    def __init__(self, controller, parent: QWidget | None = None):
+    def __init__(self, controller: InstrumentController, parent: QWidget | None = None):
         super().__init__(controller, parent)
         grid = QGridLayout()
         grid.setHorizontalSpacing(16)
@@ -29,9 +36,10 @@ class SystemPage(BasePage):
         # ---- identity
         ident = self.card("sys.identity")
         form = self.form(ident)
-        self.idn_values = {}
+        self.idn_values: dict[str, QLabel] = {}
         for key in ("manufacturer", "model", "serial", "firmware", "scpi"):
-            value = QLabel("—", objectName="value")
+            value = QLabel("—")
+            value.setObjectName("value")
             self.idn_values[key] = value
             self.add_row(form, f"sys.idn.{key}", value)
         grid.addWidget(ident, 0, 0)
@@ -40,10 +48,10 @@ class SystemPage(BasePage):
         actions = self.card("sys.actions")
         al = QGridLayout(actions)
         al.setSpacing(8)
-        self.reset_button = self.bind(QPushButton(), "sys.reset")
+        self.reset_button = self.bind(QPushButton(), KEY_RESET)
         self.reset_button.setProperty("danger", True)
         self.cls_button = self.bind(QPushButton(), "sys.cls")
-        self.test_button = self.bind(QPushButton(), "sys.selftest")
+        self.test_button = self.bind(QPushButton(), KEY_SELFTEST)
         self.beep_button = self.bind(QPushButton(), "sys.beep")
         self.local_button = self.bind(QPushButton(), "sys.local")
         self.remote_button = self.bind(QPushButton(), "sys.remote")
@@ -91,7 +99,8 @@ class SystemPage(BasePage):
         # ---- error queue
         errors = self.card("sys.errors")
         el = QVBoxLayout(errors)
-        self.error_list = QListWidget(objectName="list")
+        self.error_list = QListWidget()
+        self.error_list.setObjectName("list")
         self.error_list.setMinimumHeight(130)
         el.addWidget(self.error_list)
         er = QHBoxLayout()
@@ -111,8 +120,7 @@ class SystemPage(BasePage):
         self.beep_button.clicked.connect(lambda: self._simple(lambda d: d.beep(), "sys.beep"))
         self.local_button.clicked.connect(lambda: self._simple(lambda d: d.local(), "sys.local"))
         self.remote_button.clicked.connect(lambda: self._simple(lambda d: d.remote(), "sys.remote"))
-        self.display_on.toggled.connect(
-            lambda on: self._simple(lambda d: d.set_display_enabled(on), "sys.display_on"))
+        self.display_on.toggled.connect(self._on_display_toggled)
         self.show_button.clicked.connect(self._show_text)
         self.display_text.returnPressed.connect(self._show_text)
         self.clear_text_button.clicked.connect(lambda: self._simple(lambda d: d.clear_text(), "sys.clear_text"))
@@ -128,13 +136,19 @@ class SystemPage(BasePage):
         self._retranslate_all()
 
     # ------------------------------------------------------------------ actions
-    def _simple(self, fn, key: str) -> None:
+    def _simple(self, fn: Callable[[HP33120A], Any], key: str) -> None:
         self.run(fn, lambda _: self.status_message.emit(tr("common.done", what=tr(key))), tr(key))
 
+    def _on_display_toggled(self, on: bool) -> None:
+        self._simple(lambda d: d.set_display_enabled(on), "sys.display_on")
+
     def _reset(self) -> None:
-        if QMessageBox.question(self, tr("sys.reset"), tr("sys.confirm_reset")) == QMessageBox.StandardButton.Yes:
-            self.run(lambda d: d.reset(), lambda _: (self.status_message.emit(tr("sys.reset_done")),
-                                                    self.refresh_requested.emit()), tr("sys.reset"))
+        if QMessageBox.question(self, tr(KEY_RESET), tr("sys.confirm_reset")) == QMessageBox.StandardButton.Yes:
+            def done(_result: Any) -> None:
+                self.status_message.emit(tr("sys.reset_done"))
+                self.refresh_requested.emit()
+
+            self.run(lambda d: d.reset(), done, tr(KEY_RESET))
 
     def _self_test(self) -> None:
         self.status_message.emit(tr("sys.selftest_running"))
@@ -142,9 +156,9 @@ class SystemPage(BasePage):
         def done(passed: bool) -> None:
             text = tr("sys.selftest_pass") if passed else tr("sys.selftest_fail")
             self.status_message.emit(text)
-            (QMessageBox.information if passed else QMessageBox.warning)(self, tr("sys.selftest"), text)
+            (QMessageBox.information if passed else QMessageBox.warning)(self, tr(KEY_SELFTEST), text)
 
-        self.run(lambda d: d.self_test(), done, tr("sys.selftest"))
+        self.run(lambda d: d.self_test(), done, tr(KEY_SELFTEST))
 
     def _show_text(self) -> None:
         text = self.display_text.text()
@@ -156,21 +170,23 @@ class SystemPage(BasePage):
                  lambda _: self.status_message.emit(tr("sys.saved", slot=slot)), tr("sys.save"))
 
     def _recall(self, slot: int) -> None:
-        self.run(lambda d: d.recall_state(slot),
-                 lambda _: (self.status_message.emit(tr("sys.recalled", slot=slot)),
-                            self.refresh_requested.emit()), tr("sys.recall"))
+        def done(_result: Any) -> None:
+            self.status_message.emit(tr("sys.recalled", slot=slot))
+            self.refresh_requested.emit()
+
+        self.run(lambda d: d.recall_state(slot), done, tr("sys.recall"))
 
     def _read_errors(self) -> None:
-        def done(errors) -> None:
+        def done(errors: list[InstrumentErrorEntry]) -> None:
+            self.add_errors(errors)
             if not errors:
                 self.status_message.emit(tr("sys.no_errors"))
 
         # read_errors() empties the queue itself; the controller then finds nothing more.
-        self.run(lambda d: d.read_errors(), lambda errors: (self.add_errors(errors), done(errors)),
-                 tr("sys.read_errors"), check_errors=False)
+        self.run(lambda d: d.read_errors(), done, tr("sys.read_errors"), check_errors=False)
 
     # ------------------------------------------------------------------ slots
-    def add_errors(self, errors) -> None:
+    def add_errors(self, errors: list[InstrumentErrorEntry]) -> None:
         stamp = datetime.now().strftime("%H:%M:%S")
         for entry in errors:
             self.error_list.addItem(f"{stamp}   {entry}")
@@ -181,7 +197,7 @@ class SystemPage(BasePage):
         self.idn_values["model"].setText(idn.model or "—")
         self.idn_values["serial"].setText(idn.serial or "—")
         self.idn_values["firmware"].setText(idn.firmware or "—")
-        self.run(lambda d: d.scpi_version(), lambda v: self.idn_values["scpi"].setText(v),
+        self.run(lambda d: d.scpi_version(), self.idn_values["scpi"].setText,
                  "SYST:VERS?", check_errors=False)
 
     def set_connected(self, connected: bool) -> None:

@@ -4,23 +4,33 @@ To document a new feature, add a ``TourStep`` to ``STEPS`` and the two texts ``t
 ``tour.<key>.text`` to every language file.
 """
 
+# pylint: disable=no-member
+# (pylint cannot see PySide6 Signal.connect; E1101 is a tool false positive in this module)
+
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Union
+from typing import TYPE_CHECKING, Callable, TypeVar, Union
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, Qt
-from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter, QPainterPath, QPen
+from PySide6.QtGui import (
+    QCloseEvent, QColor, QKeyEvent, QMouseEvent, QPainter, QPainterPath, QPaintEvent, QPen, QWheelEvent,
+)
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton, QScrollArea, QVBoxLayout, QWidget,
+    QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
 from ..i18n import tr, translator
 from . import theme
 from .pages import (
-    ArbitraryPage, BuilderPage, EditorPage, FrontPanelPage, ModulationPage, SystemPage, TerminalPage, WaveformPage,
+    ArbitraryPage, BasePage, BuilderPage, EditorPage, FrontPanelPage, ModulationPage, SystemPage, TerminalPage,
+    WaveformPage,
 )
 
+if TYPE_CHECKING:
+    from .main_window import MainWindow
+
+PageT = TypeVar("PageT", bound=BasePage)
 Target = Union[QWidget, QRect, None]   # a widget, a rectangle in window coordinates, or nothing (centered card)
 
 PAD = 8            # breathing room around the spotlight
@@ -31,11 +41,11 @@ GAP = 16           # distance between the spotlight and the card
 @dataclass(frozen=True)
 class TourStep:
     key: str                                              # texts: tour.<key>.title and tour.<key>.text
-    page: type | None = None                              # page to show first (None: leave as is)
-    target: Callable[[QMainWindow], Target] | None = None
+    page: type[BasePage] | None = None                    # page to show first (None: leave as is)
+    target: Callable[[MainWindow], Target] | None = None
 
 
-def _page(win, cls):
+def _page(win: MainWindow, cls: type[PageT]) -> PageT:
     return next(p for p in win.pages if isinstance(p, cls))
 
 
@@ -62,7 +72,8 @@ class _Card(QFrame):
     """The explanation card. It can be dragged away when it hides the part being explained."""
 
     def __init__(self, overlay: QWidget):
-        super().__init__(overlay, objectName="tourCard")
+        super().__init__(overlay)
+        self.setObjectName("tourCard")
         self._grab: QPoint | None = None
         self.setCursor(Qt.CursorShape.OpenHandCursor)
 
@@ -72,9 +83,10 @@ class _Card(QFrame):
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        if self._grab is None:
+        parent = self.parentWidget()
+        if self._grab is None or parent is None:
             return
-        area = self.parentWidget().rect()
+        area = parent.rect()
         pos = self.mapToParent(event.position().toPoint() - self._grab)
         self.move(max(0, min(pos.x(), area.width() - self.width())), max(0, min(pos.y(), area.height() - self.height())))
 
@@ -86,7 +98,7 @@ class _Card(QFrame):
 class TourOverlay(QWidget):
     """Covers the whole main window; swallows the mouse so that the tour is not left by accident."""
 
-    def __init__(self, window: QMainWindow):
+    def __init__(self, window: MainWindow):
         super().__init__(window)
         self._win = window
         self._index = 0
@@ -100,10 +112,13 @@ class TourOverlay(QWidget):
         layout = QVBoxLayout(self.card)
         layout.setContentsMargins(20, 16, 20, 16)
         layout.setSpacing(8)
-        self.counter = QLabel(objectName="tourCounter")
-        self.title = QLabel(objectName="tourTitle")
+        self.counter = QLabel()
+        self.counter.setObjectName("tourCounter")
+        self.title = QLabel()
+        self.title.setObjectName("tourTitle")
         self.title.setWordWrap(True)
-        self.text = QLabel(objectName="tourText")
+        self.text = QLabel()
+        self.text.setObjectName("tourText")
         self.text.setWordWrap(True)
         self.text.setTextFormat(Qt.TextFormat.RichText)
         layout.addWidget(self.counter)
@@ -153,7 +168,7 @@ class TourOverlay(QWidget):
     def previous(self) -> None:
         self.go(self._index - 1)
 
-    def closeEvent(self, event) -> None:
+    def closeEvent(self, event: QCloseEvent) -> None:
         self._win.removeEventFilter(self)
         try:
             translator.language_changed.disconnect(self._show_step)
@@ -164,7 +179,7 @@ class TourOverlay(QWidget):
         super().closeEvent(event)
 
     # ------------------------------------------------------------------ content and layout
-    def _show_step(self, *_args) -> None:
+    def _show_step(self, *_args: object) -> None:
         step = STEPS[self._index]
         last = self._index == len(STEPS) - 1
         self.counter.setText(tr("tour.counter", current=self._index + 1, total=len(STEPS)))
@@ -206,6 +221,11 @@ class TourOverlay(QWidget):
             rect = rect.intersected(QRect(ancestor.mapTo(self._win, QPoint(0, 0)), ancestor.size()))
             ancestor = ancestor.parentWidget()
         return rect.intersected(self.rect())
+
+    @property
+    def spot(self) -> QRect:
+        """The area currently highlighted (empty when the step has no target)."""
+        return QRect(self._spot)
 
     def _card_position(self) -> QPoint:
         area, size = self.rect(), self.card.size()
@@ -251,13 +271,13 @@ class TourOverlay(QWidget):
         else:
             super().keyPressEvent(event)
 
-    def mousePressEvent(self, event) -> None:                  # the dimmed window is inert
+    def mousePressEvent(self, event: QMouseEvent) -> None:     # the dimmed window is inert
         event.accept()
 
-    def wheelEvent(self, event) -> None:
+    def wheelEvent(self, event: QWheelEvent) -> None:
         event.accept()
 
-    def paintEvent(self, _event) -> None:
+    def paintEvent(self, _event: QPaintEvent) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         shade = QPainterPath()
@@ -275,7 +295,7 @@ class TourOverlay(QWidget):
         p.end()
 
 
-def start_tour(window: QMainWindow) -> TourOverlay:
+def start_tour(window: MainWindow) -> TourOverlay:
     """Open the tour over ``window`` (any tour already open is replaced)."""
     for old in window.findChildren(TourOverlay):
         old.close()

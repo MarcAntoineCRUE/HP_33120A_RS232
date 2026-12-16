@@ -1,5 +1,8 @@
 """Connection header bar and serial port settings dialog."""
 
+# pylint: disable=no-member
+# (pylint cannot see PySide6 Signal.connect; E1101 is a tool false positive in this module)
+
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
@@ -16,6 +19,9 @@ from ..core.transport import (
 from ..i18n import tr, translator
 from .widgets import StatusLed, TrCombo
 
+_KEY_NO_PORT = "conn.no_port"
+_KEY_CONNECT = "conn.connect"
+
 
 class SerialSettingsDialog(QDialog):
     def __init__(self, settings: SerialSettings, parent: QWidget | None = None):
@@ -25,7 +31,8 @@ class SerialSettingsDialog(QDialog):
         layout.setContentsMargins(20, 20, 20, 16)
         layout.setSpacing(14)
 
-        self._hint = QLabel(objectName="hint")
+        self._hint = QLabel()
+        self._hint.setObjectName("hint")
         self._hint.setWordWrap(True)
         layout.addWidget(self._hint)
 
@@ -50,7 +57,7 @@ class SerialSettingsDialog(QDialog):
         self.delay.setSingleStep(10)
         self.delay.setSuffix(" ms")
 
-        self._labels = []
+        self._labels: list[tuple[QLabel, str]] = []
         for key, widget in (("serial.baud", self.baud), ("serial.frame", self.frame),
                             ("serial.stop_bits", self.stop_bits), ("serial.flow", self.flow),
                             ("serial.timeout", self.timeout), ("serial.write_delay", self.delay)):
@@ -87,10 +94,10 @@ class SerialSettingsDialog(QDialog):
         self.delay.setValue(s.write_delay_ms)
 
     def settings(self) -> SerialSettings:
-        parity, data_bits = {f"{p}{d}": (p, d) for p, d in FRAME_FORMATS}[self.frame.value()]
+        parity, data_bits = {f"{p}{d}": (p, d) for p, d in FRAME_FORMATS}[str(self.frame.value())]
         return SerialSettings(
             baud_rate=self.baud.currentData(), parity=parity, data_bits=data_bits,
-            stop_bits=self.stop_bits.currentData(), flow_control=self.flow.value(),
+            stop_bits=self.stop_bits.currentData(), flow_control=str(self.flow.value()),
             timeout_ms=self.timeout.value(), write_delay_ms=self.delay.value(),
         )
 
@@ -113,23 +120,28 @@ class ConnectionBar(QFrame):
         layout.setContentsMargins(18, 10, 18, 10)
         layout.setSpacing(10)
 
-        self._title = QLabel("HP 33120A", objectName="appTitle")
+        self._title = QLabel("HP 33120A")
+        self._title.setObjectName("appTitle")
         layout.addWidget(self._title)
         layout.addSpacing(16)
 
-        self._backend_label = QLabel(objectName="dim")
+        self._backend_label = QLabel()
+        self._backend_label.setObjectName("dim")
         self.backend = TrCombo([(Backend.SERIAL, "conn.backend.serial"),
                                 (Backend.NI_VISA, "conn.backend.ni"),
                                 (Backend.SIMULATION, "conn.backend.sim")])
         self.backend.set_value(backend)
-        self._port_label = QLabel(objectName="dim")
+        self._port_label = QLabel()
+        self._port_label.setObjectName("dim")
         self.port = QComboBox()
         self.port.setEditable(True)
         self.port.setMinimumWidth(280)
         self.port.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.refresh_button = QPushButton("↻", objectName="iconButton")
+        self.refresh_button = QPushButton("↻")
+        self.refresh_button.setObjectName("iconButton")
         self.refresh_button.setFixedWidth(38)
-        self.settings_button = QPushButton("⚙", objectName="iconButton")
+        self.settings_button = QPushButton("⚙")
+        self.settings_button.setObjectName("iconButton")
         self.settings_button.setFixedWidth(38)
         self.connect_button = QPushButton()
         self.connect_button.setProperty("primary", True)
@@ -143,7 +155,8 @@ class ConnectionBar(QFrame):
 
         self.led = StatusLed()
         self.status = QLabel()
-        self.idn_label = QLabel(objectName="idnLabel")
+        self.idn_label = QLabel()
+        self.idn_label.setObjectName("idnLabel")
         status_box = QVBoxLayout()
         status_box.setSpacing(0)
         status_box.addWidget(self.status)
@@ -194,16 +207,21 @@ class ConnectionBar(QFrame):
             self.port.setCurrentIndex(index)
         elif not ports:
             self.port.setEditText(previous or "")
-        self.port.lineEdit().setPlaceholderText(tr("conn.no_port"))
+        self._update_placeholder()
+
+    def _update_placeholder(self) -> None:
+        line_edit = self.port.lineEdit()
+        if line_edit is not None:
+            line_edit.setPlaceholderText(tr(_KEY_NO_PORT))
 
     # ------------------------------------------------------------------ slots
-    def retranslate(self, *_args) -> None:
+    def retranslate(self, *_args: object) -> None:
         self._backend_label.setText(tr("conn.interface"))
         self._port_label.setText(tr("conn.port"))
         self.refresh_button.setToolTip(tr("conn.refresh"))
         self.settings_button.setToolTip(tr("conn.serial_settings"))
         self.port.setToolTip(tr("conn.port_tooltip"))
-        self.port.lineEdit().setPlaceholderText(tr("conn.no_port"))
+        self._update_placeholder()
         self._update_state(self._controller.state)
 
     def _edit_serial(self) -> None:
@@ -218,11 +236,11 @@ class ConnectionBar(QFrame):
             ok, details = check_backend(backend)
             if not ok:
                 self._controller.traffic.emit("error", details)
-                self._controller.job_failed.emit(tr("conn.connect"), tr("conn.backend_missing", details=details))
+                self._controller.job_failed.emit(tr(_KEY_CONNECT), tr("conn.backend_missing", details=details))
                 return
             resource = self.current_resource()
             if not resource:
-                self._controller.job_failed.emit(tr("conn.connect"), tr("conn.no_port"))
+                self._controller.job_failed.emit(tr(_KEY_CONNECT), tr(_KEY_NO_PORT))
                 return
             self._controller.connect_device(backend, resource, self._serial)
         else:
@@ -235,9 +253,15 @@ class ConnectionBar(QFrame):
     def _update_state(self, state: str) -> None:
         connected = state == InstrumentController.STATE_CONNECTED
         connecting = state == InstrumentController.STATE_CONNECTING
-        self.led.set_state("ok" if connected else "busy" if connecting else "off")
+        if connected:
+            led_state = "ok"
+        elif connecting:
+            led_state = "busy"
+        else:
+            led_state = "off"
+        self.led.set_state(led_state)
         self.status.setText(tr(f"conn.state.{state}"))
-        self.connect_button.setText(tr("conn.disconnect") if connected else tr("conn.connect"))
+        self.connect_button.setText(tr("conn.disconnect") if connected else tr(_KEY_CONNECT))
         self.connect_button.setEnabled(not connecting)
         for w in (self.backend, self.port, self.refresh_button, self.settings_button):
             w.setEnabled(state == InstrumentController.STATE_DISCONNECTED)

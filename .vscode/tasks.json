@@ -2,21 +2,31 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "Build: installer (Nuitka + Inno Setup)",
+      "label": "Build: .exe installer (Nuitka + Inno Setup)",
       "detail": "Compiles the optimized executable and creates dist/HP33120A_Controller_Setup_<version>.exe",
       "type": "shell",
       "command": "powershell",
       "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\build.ps1"],
-      "group": { "kind": "build", "isDefault": true },
+      "group": "build",
       "presentation": { "reveal": "always", "panel": "dedicated", "clear": true },
       "problemMatcher": []
     },
     {
-      "label": "Build: installer + MSI (Nuitka + Inno Setup + WiX)",
+      "label": "Build: .exe installer + .msi (Nuitka + Inno Setup + WiX)",
       "detail": "Also creates dist/HP33120A_Controller_<version>.msi (per-machine, for IT deployment)",
       "type": "shell",
       "command": "powershell",
       "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\build.ps1", "-Msi"],
+      "group": "build",
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "Build: .msi only (Nuitka + WiX)",
+      "detail": "Creates only dist/HP33120A_Controller_<version>.msi (per-machine, for IT deployment), without the Inno Setup .exe",
+      "type": "shell",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\build.ps1", "-SkipInstaller", "-Msi"],
       "group": "build",
       "presentation": { "reveal": "always", "panel": "dedicated", "clear": true },
       "problemMatcher": []

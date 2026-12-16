@@ -1,12 +1,17 @@
 """Reusable widgets: status LED, unit-aware number input, chips, translated combo, preview."""
 
+# pylint: disable=no-member
+# (pylint cannot see PySide6 Signal.connect; E1101 is a tool false positive in this module)
+
 from __future__ import annotations
 
 import math
 import random
+from collections.abc import Iterable
+from typing import Any
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QKeyEvent, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter, QPainterPath, QPaintEvent, QPen
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QButtonGroup, QComboBox, QDoubleSpinBox, QHBoxLayout, QPushButton,
     QSizePolicy, QWidget,
@@ -20,7 +25,7 @@ VOLT_UNITS = [("mV", 1e-3), ("V", 1.0)]
 TIME_UNITS = [("ms", 1e-3), ("s", 1.0)]
 
 
-def format_si(value: float, unit: str, digits: int = 6) -> str:
+def format_si(value: float | None, unit: str, digits: int = 6) -> str:
     """1234.5, 'Hz' -> '1.2345 kHz'."""
     if value is None or math.isnan(value):
         return "—"
@@ -29,10 +34,12 @@ def format_si(value: float, unit: str, digits: int = 6) -> str:
     if value == 0:
         return f"0 {unit}"
     prefixes = [(1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, "µ")]
-    for factor, prefix in prefixes:
-        if abs(value) >= factor or factor == 1e-6:
-            return f"{value / factor:.{digits}g} {prefix}{unit}"
-    return f"{value:g} {unit}"
+    factor, prefix = prefixes[-1]          # smallest prefix when nothing matches
+    for candidate_factor, candidate_prefix in prefixes:
+        if abs(value) >= candidate_factor:
+            factor, prefix = candidate_factor, candidate_prefix
+            break
+    return f"{value / factor:.{digits}g} {prefix}{unit}"
 
 
 class NumberSpinBox(QDoubleSpinBox):
@@ -86,7 +93,7 @@ class StatusLed(QWidget):
         self._state = state if state in self.COLORS else "off"
         self.update()
 
-    def paintEvent(self, _event) -> None:
+    def paintEvent(self, _event: QPaintEvent) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         c = QColor(self.COLORS[self._state])
@@ -130,7 +137,7 @@ class UnitSpinBox(QWidget):
         layout.addWidget(self._spin, 1)
         layout.addWidget(self._combo)
 
-        self._spin.valueChanged.connect(lambda _v: self.valueChanged.emit(self.value()))
+        self._spin.valueChanged.connect(self._on_spin_changed)
         self._combo.currentIndexChanged.connect(self._on_unit_changed)
         self._update_range()
         self.setValue(value)
@@ -170,6 +177,9 @@ class UnitSpinBox(QWidget):
         self._spin.setRange(self._min / self._factor, self._max / self._factor)
         self._spin.blockSignals(False)
 
+    def _on_spin_changed(self, _value: float) -> None:
+        self.valueChanged.emit(self.value())
+
     def _on_unit_changed(self) -> None:
         physical = self._spin.value() * self._factor
         self._factor = self._combo.currentData()
@@ -195,12 +205,12 @@ class ChoiceChips(QWidget):
         self._layout.setSpacing(6)
         self._layout.addStretch(1)
 
-    def add_option(self, value, text: str) -> QPushButton:
+    def add_option(self, value: object, text: str) -> QPushButton:
         button = QPushButton(text)
         button.setCheckable(True)
         button.setProperty("chip", True)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
-        button.clicked.connect(lambda _checked=False, v=value: self.changed.emit(v))
+        button.clicked.connect(lambda _checked=False: self.changed.emit(value))
         self._group.addButton(button)
         self._buttons[value] = button
         self._layout.insertWidget(self._layout.count() - 1, button)
@@ -208,16 +218,16 @@ class ChoiceChips(QWidget):
             button.setChecked(True)
         return button
 
-    def set_text(self, value, text: str) -> None:
+    def set_text(self, value: object, text: str) -> None:
         self._buttons[value].setText(text)
 
-    def value(self):
+    def value(self) -> object | None:
         for value, button in self._buttons.items():
             if button.isChecked():
                 return value
         return None
 
-    def set_value(self, value) -> None:
+    def set_value(self, value: object) -> None:
         if value in self._buttons:
             self._buttons[value].setChecked(True)
 
@@ -227,20 +237,20 @@ class TrCombo(QComboBox):
 
     def __init__(self, items: list[tuple[object, str]], parent: QWidget | None = None):
         super().__init__(parent)
-        self._keys = []
+        self._keys: list[str] = []
         for value, key in items:
             self.addItem(tr(key), value)
             self._keys.append(key)
         translator.language_changed.connect(self._retranslate)
 
-    def _retranslate(self, *_args) -> None:
+    def _retranslate(self, *_args: object) -> None:
         for i, key in enumerate(self._keys):
             self.setItemText(i, tr(key))
 
-    def value(self):
+    def value(self) -> Any:
         return self.currentData()
 
-    def set_value(self, value) -> None:
+    def set_value(self, value: object) -> None:
         index = self.findData(value)
         if index >= 0:
             self.setCurrentIndex(index)
@@ -284,7 +294,7 @@ class WaveformPreview(QWidget):
             return 1.0 if t == 0 else math.sin(math.pi * t) / (math.pi * t)
         return 0.0  # DC
 
-    def paintEvent(self, _event) -> None:
+    def paintEvent(self, _event: QPaintEvent) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
@@ -367,7 +377,7 @@ class WaveformCanvas(QWidget):
     def points(self) -> list[float]:
         return list(self._points)
 
-    def set_points(self, points) -> None:
+    def set_points(self, points: Iterable[float]) -> None:
         self._points = list(points)
         self._last = None
         self.update()
@@ -381,7 +391,7 @@ class WaveformCanvas(QWidget):
         self._editable = editable
         self.setCursor(Qt.CursorShape.CrossCursor if editable else Qt.CursorShape.ArrowCursor)
 
-    def set_markers(self, fractions) -> None:
+    def set_markers(self, fractions: Iterable[float]) -> None:
         self._markers = list(fractions)
         self.update()
 
@@ -402,16 +412,16 @@ class WaveformCanvas(QWidget):
         return index, max(-1.0, min(1.0, value))
 
     # ------------------------------------------------------------------ mouse
-    def mousePressEvent(self, event) -> None:
+    def mousePressEvent(self, event: QMouseEvent) -> None:
         if self._editable and event.button() == Qt.MouseButton.LeftButton:
             self._last = None
             self._draw_to(event.position())
 
-    def mouseMoveEvent(self, event) -> None:
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if self._editable and event.buttons() & Qt.MouseButton.LeftButton:
             self._draw_to(event.position())
 
-    def mouseReleaseEvent(self, event) -> None:
+    def mouseReleaseEvent(self, _event: QMouseEvent) -> None:
         self._last = None
 
     def _draw_to(self, pos: QPointF) -> None:
@@ -432,7 +442,7 @@ class WaveformCanvas(QWidget):
         self.edited.emit()
 
     # ------------------------------------------------------------------ painting
-    def paintEvent(self, _event) -> None:
+    def paintEvent(self, _event: QPaintEvent) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
@@ -477,7 +487,10 @@ class WaveformCanvas(QWidget):
         step = max(1, n // max(int(plot.width()), 1))   # decimate when there are more points than pixels
         for i in range(0, n, step):
             point = point_at(i)
-            path.moveTo(point) if i == 0 else path.lineTo(point)
+            if i == 0:
+                path.moveTo(point)
+            else:
+                path.lineTo(point)
         p.drawPath(path)
         if plot.width() / n >= 6:                        # few points: show them as dots
             p.setBrush(theme.color("trace"))
