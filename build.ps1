@@ -51,6 +51,28 @@ if (Test-Path $vswhere) {
     }
 }
 $pyside = & $python -c "import os, PySide6; print(os.path.dirname(PySide6.__file__))"
+
+# Size trimming. Nuitka bundles the whole non-excluded standard library plus every Qt plugin it deems
+# "sensible"; the app uses none of the following, so they are left out.
+#  - stdlib: REPL/profiler/debugger, mail & web clients and compression back-ends (their importers
+#    guard them with try/except ImportError); this also removes ssl -> OpenSSL (7 MB of DLLs).
+#  - QtNetwork (+ TLS plugins) and the PDF/TIFF/WebP/JPEG/... image plugins: the UI only draws with
+#    QPainter and loads SVG (check/chevron assets), which needs just the svg plugins.
+#  - Qt platform plugins other than the real Windows one (offscreen/minimal are for tests only).
+$skipModules = @(
+    "pytest", "_pytest", "tests", "pyvisa_py", "unittest", "doctest", "pydoc", "tkinter", "setuptools", "pip",
+    "profiling", "_pyrepl", "code", "cmd", "rlcompleter", "pdb", "trace", "tracemalloc", "timeit", "pstats",
+    "imaplib", "poplib", "ftplib", "netrc", "http", "urllib.request", "webbrowser", "socketserver", "ssl", "sched",
+    "bz2", "lzma", "compression.zstd", "compression.bz2", "compression.lzma", "tarfile", "modulefinder",
+    "PySide6.QtNetwork"
+)
+$skipDlls =
+    (@("pdf", "tiff", "webp", "jpeg", "gif", "icns", "tga", "wbmp") | ForEach-Object { "PySide6/qt-plugins/imageformats/q$_.*" }) +
+    (@("direct2d", "minimal", "offscreen") | ForEach-Object { "PySide6/qt-plugins/platforms/q$_.*" }) +
+    "PySide6/qt-plugins/tls/*",
+    # dependencies of the excluded plugins / modules, which Nuitka still copies
+    "qt6pdf.*", "qt6network.*", "libcrypto*", "libssl*",
+    "_hashlib.*", "_zstd.*", "_remote_debugging.*", "_wmi.*"
 $nuitkaArgs = @(
     "-m", "nuitka", "main.py",
     "--mode=standalone",                      # folder build: fastest start-up, no unpacking
@@ -67,7 +89,7 @@ $nuitkaArgs = @(
     "--include-package=hp33120a",
     "--include-package-data=hp33120a",        # translations (json) and svg assets
     "--include-data-files=$pyside\translations\qtbase_fr.qm=PySide6\translations\qtbase_fr.qm",
-    "--nofollow-import-to=pytest,_pytest,tests,pyvisa_py,unittest,doctest,pydoc,tkinter,setuptools,pip",
+    "--nofollow-import-to=$($skipModules -join ',')",
     "--windows-console-mode=disable",
     "--windows-icon-from-ico=build\app.ico",
     "--product-name=HP 33120A Controller",
@@ -79,7 +101,7 @@ $nuitkaArgs = @(
     "--assume-yes-for-downloads",
     "--report=build\compilation-report.xml"
 )
-& $python @nuitkaArgs
+& $python @nuitkaArgs @($skipDlls | ForEach-Object { "--noinclude-dlls=$_" })
 if ($LASTEXITCODE) { throw "Nuitka compilation failed" }
 
 $exe = "build\main.dist\HP33120A.exe"
