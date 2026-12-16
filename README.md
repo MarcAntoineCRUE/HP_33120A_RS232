@@ -218,10 +218,12 @@ The installer:
 
 `.\build.ps1 -Msi` additionally builds `dist/HP33120A_Controller_<version>.msi` from
 `packaging/installer.wxs` with [WiX v6](https://wixtoolset.org/) (pinned in `dotnet-tools.json`,
-restored automatically; the only extra requirement is the .NET SDK 8+). Unlike the Inno Setup
-installer, the MSI is **per machine**: it installs into `C:\Program Files\HP 33120A Controller`,
-needs administrator rights, adds an all-users Start menu shortcut, and upgrades older versions in
-place. It is English only and does not pre-set the application language.
+restored automatically; the only extra requirement is the .NET SDK 8+). Like the Inno Setup
+installer, the MSI is **per user**: it installs into the same folder,
+`%LOCALAPPDATA%\Programs\HP 33120A Controller`, without administrator rights, adds a Start menu
+shortcut for the current user, and upgrades older MSI versions in place. It is English only and does
+not pre-set the application language. Both installers use the same install folder, the same
+preferences (registry) and the same data folder (`%APPDATA%`).
 
 ```powershell
 msiexec /i HP33120A_Controller_<version>.msi /qn                       # silent install
@@ -236,8 +238,9 @@ msiexec /x HP33120A_Controller_<version>.msi REMOVEUSERDATA=1 /qn     # silent u
 The uninstall dialog offers the same choice as the Inno Setup uninstaller (see below); a silent uninstall keeps the data
 unless `REMOVEUSERDATA=1` is given.
 
-Don't install both the MSI and the Inno Setup installer on the same PC. They are independent
-installations.
+Don't install both the MSI and the Inno Setup installer on the same PC: they share the install folder and
+the Start menu shortcut, but each keeps its own uninstall entry and doesn't know about the other. Uninstall
+one before installing the other.
 
 ### Personal data and uninstall
 

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  WiX v6 source of the MSI package (per-machine, for managed deployment).
+  WiX v6 source of the MSI package (per-user, same install folder as the Inno Setup installer:
+  %LOCALAPPDATA%\Programs\HP 33120A Controller, no administrator rights needed).
   Built by build.ps1 -Msi, which passes AppVersion, IconFile and the "Dist" bind path:
     wix build -arch x64 -d AppVersion=0.1.0 -d IconFile=build\app.ico -bindpath Dist=build\main.dist ...
 
@@ -22,7 +23,7 @@
            Manufacturer="HP 33120A Controller"
            Version="$(AppVersion)"
            UpgradeCode="B2D1A8E4-5C3F-4E7A-9A61-33120A0C0DE2"
-           Scope="perMachine"
+           Scope="perUser"
            Compressed="yes">
 
     <SummaryInformation Description="HP 33120A function generator controller" />
@@ -35,8 +36,14 @@
     <Icon Id="AppIcon" SourceFile="$(IconFile)" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon" />
 
-    <!-- Windows 10 or later -->
-    <Launch Condition="Installed OR VersionNT &gt;= 1000"
+    <!-- Windows 10 or later. VersionNT and WindowsBuild cannot be trusted: the UI sequence runs in
+         msiexec.exe, whose manifest only declares Windows 8.1, so Windows reports 6.3 / build 9600 to it
+         even on Windows 11. CurrentMajorVersionNumber exists only from Windows 10 on and is not shimmed. -->
+    <Property Id="WINDOWSMAJORVERSION">
+      <RegistrySearch Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+                      Name="CurrentMajorVersionNumber" Type="raw" Bitness="always64" />
+    </Property>
+    <Launch Condition="Installed OR WINDOWSMAJORVERSION"
             Message="[ProductName] requires Windows 10 or later." />
 
     <!-- Set to 1 (checkbox of RemoveDataDlg, or on the command line) to delete the user's personal data on uninstall. -->
@@ -92,19 +99,22 @@
               Condition="REMOVE=&quot;ALL&quot; AND REMOVEUSERDATA=&quot;1&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>
 
-    <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="HP 33120A Controller">
-        <!-- The whole Nuitka standalone folder, harvested at build time. -->
-        <Files Include="!(bindpath.Dist)\**" />
+    <!-- Same folder as installer.iss (DefaultDirName={localappdata}\Programs\HP 33120A Controller). -->
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="HP 33120A Controller">
+          <!-- The whole Nuitka standalone folder, harvested at build time. -->
+          <Files Include="!(bindpath.Dist)\**" />
+        </Directory>
       </Directory>
     </StandardDirectory>
 
-    <!-- Start menu shortcut (all users) -->
+    <!-- Start menu shortcut (current user, like the Inno Setup one) -->
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="StartMenuShortcut" Guid="*">
         <Shortcut Id="StartMenuShortcutLnk" Name="HP 33120A Controller"
                   Target="[INSTALLFOLDER]HP33120A.exe" WorkingDirectory="INSTALLFOLDER" />
-        <RegistryValue Root="HKLM" Key="Software\HP33120A-Controller" Name="StartMenuShortcut"
+        <RegistryValue Root="HKCU" Key="Software\HP33120A-Controller\Installer" Name="StartMenuShortcut"
                        Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </StandardDirectory>

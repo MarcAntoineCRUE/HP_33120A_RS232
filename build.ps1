@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     Builds the optimized native executable (Nuitka), the per-user installer (Inno Setup)
-    and, on request, a per-machine MSI package (WiX).
+    and, on request, an MSI package (WiX).
 
 .DESCRIPTION
     1. Generates build\app.ico
@@ -9,8 +9,8 @@
        no asserts / docstrings / site), standalone folder in build\main.dist
     3. Packs it into dist\HP33120A_Controller_Setup_<version>.exe, which installs into
        %LOCALAPPDATA%\Programs\HP 33120A Controller without administrator rights.
-    4. With -Msi, also builds dist\HP33120A_Controller_<version>.msi (WiX v6, per-machine,
-       installs into Program Files, needs administrator rights; for GPO / Intune / SCCM).
+    4. With -Msi, also builds dist\HP33120A_Controller_<version>.msi (WiX v6, per-user,
+       same install folder as the .exe, no administrator rights).
 
 .EXAMPLE
     .\build.ps1                 # executable + Inno Setup installer

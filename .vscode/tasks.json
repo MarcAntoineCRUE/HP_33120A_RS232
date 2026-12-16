@@ -13,7 +13,7 @@
     },
     {
       "label": "Build: .exe installer + .msi (Nuitka + Inno Setup + WiX)",
-      "detail": "Also creates dist/HP33120A_Controller_<version>.msi (per-machine, for IT deployment)",
+      "detail": "Also creates dist/HP33120A_Controller_<version>.msi (per-user, same install folder as the .exe)",
       "type": "shell",
       "command": "powershell",
       "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\build.ps1", "-Msi"],
@@ -23,7 +23,7 @@
     },
     {
       "label": "Build: .msi only (Nuitka + WiX)",
-      "detail": "Creates only dist/HP33120A_Controller_<version>.msi (per-machine, for IT deployment), without the Inno Setup .exe",
+      "detail": "Creates only dist/HP33120A_Controller_<version>.msi (per-user, same install folder as the .exe), without the Inno Setup .exe",
       "type": "shell",
       "command": "powershell",
       "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\build.ps1", "-SkipInstaller", "-Msi"],
