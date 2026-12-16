@@ -112,9 +112,9 @@ $wixVersion = ((dotnet tool run wix --version) -split '\+')[0]
 dotnet tool run wix extension add "WixToolset.UI.wixext/$wixVersion" | Out-Null
 if ($LASTEXITCODE) { throw "Could not add the WiX UI extension" }
 
-$msi = "dist\HP33120A_Controller_$version.msi"
+$msiPath = "dist\HP33120A_Controller_$version.msi"
 dotnet tool run wix build packaging\installer.wxs -arch x64 -ext WixToolset.UI.wixext `
     -d "AppVersion=$numericVersion" -d "IconFile=$PSScriptRoot\build\app.ico" `
-    -bindpath "Dist=$PSScriptRoot\build\main.dist" -pdbtype none -o $msi
+    -bindpath "Dist=$PSScriptRoot\build\main.dist" -pdbtype none -o $msiPath
 if ($LASTEXITCODE) { throw "WiX build failed" }
-Write-Host ("MSI: {0}  ({1:N1} MB)" -f $msi, ((Get-Item $msi).Length / 1MB)) -ForegroundColor Green
+Write-Host ("MSI: {0}  ({1:N1} MB)" -f $msiPath, ((Get-Item $msiPath).Length / 1MB)) -ForegroundColor Green
