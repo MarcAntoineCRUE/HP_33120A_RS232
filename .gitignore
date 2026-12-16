@@ -9,3 +9,6 @@ hp33120a_log_*.txt
 build/
 dist/
 build_log.txt
+
+# WiX extension cache
+.wix/

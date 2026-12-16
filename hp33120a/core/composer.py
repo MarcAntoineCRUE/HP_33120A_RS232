@@ -933,21 +933,20 @@ def _preset_ntc_l2a() -> Composition:
     T_air with tau = 2 s (still air), air -> liquid falls toward T_liq with tau = 23 ms (plunge
     into water). Front 1 is cut after 5 s (91.8 % of the step) to fit the 10 s interval; front 2 is
     identical over those 5 s and then runs on to T_air (16 s = 8 tau), so the period loops back
-    onto the AIR plateau without a step.
+    straight into the first drop (no AIR plateau at the start).
 
     One point is 10 ms (100 Hz detector rate) and every block is a whole number of points. The
-    40 s period is exactly 0.025 Hz, which the instrument sets with no rounding (10 uHz resolution).
+    34 s period is 1/34 Hz = 0.029412 Hz at the instrument's 10 uHz resolution (< 1 ppm off).
     """
     liquid, air = -60.0, 60.0
     front, drop, interval = 5.0, 0.2, 10.0     # s; the drop lasts 8.7 tau water (leaves < 0.02 %)
 
     rise1 = _exact_exponential(front, NTC_TAU_AIR, liquid, air)
     c = Composition(
-        name="NTCL2A", points=4000, frequency=0.025,
-        description="NTC P25 L2ACheck: AIR 6 s, LIQUID 8 s, front 5 s, LIQUID 5 s, front 16 s "
+        name="NTCL2A", points=3400, frequency=round(1 / 34, 6),
+        description="NTC P25 L2ACheck: drop to LIQUID, LIQUID 8 s, front 5 s, LIQUID 5 s, front 16 s "
                     "(exact tau air 2 s, tau water 23 ms); interval between fronts = 10 s",
     )
-    c.add_segment("hold", params={"duration": 6, "level": air})
     c.add_segment("exponential", params=_exact_exponential(drop, NTC_TAU_WATER, air, liquid))
     c.add_segment("hold", params={"duration": 8 - drop, "level": liquid})
     c.add_segment("exponential", params=rise1)                                            # front 1

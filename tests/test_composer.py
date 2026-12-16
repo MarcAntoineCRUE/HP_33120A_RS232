@@ -157,24 +157,24 @@ def test_presets_render_within_range():
 def test_ntc_l2a_preset_matches_the_l2acheck_signal():
     comp = cp.PRESETS["ntc_l2a"]()
     spans = [comp.spans()[b.uid] for b in comp.segments]
-    assert spans == [(0, 600), (600, 620), (620, 1400), (1400, 1900), (1900, 1920), (1920, 2400), (2400, 4000)]
-    assert comp.frequency == 0.025                                                  # 40 s, exact on the instrument
-    assert (2400 - 1400) / comp.points / comp.frequency == pytest.approx(10.0, abs=1e-12)  # interval between fronts
+    assert spans == [(0, 20), (20, 800), (800, 1300), (1300, 1320), (1320, 1800), (1800, 3400)]
+    assert comp.frequency == 0.029412                                               # 34 s at the 10 uHz resolution
+    assert (1800 - 800) / comp.points / comp.frequency == pytest.approx(10.0, abs=1e-3)   # interval between fronts
     pts = comp.render()
     air, liquid, step, dt = 0.6, -0.6, 1.2, 0.01
-    assert pts[0] == pytest.approx(air) and pts[1000] == pytest.approx(liquid)
+    assert pts[0] == pytest.approx(air) and pts[500] == pytest.approx(liquid)
     # liquid -> air fronts: exact tau = 2 s response, identical over the 5 s of front 1
-    for start in (1400, 2400):
+    for start in (800, 1800):
         for i in range(500):
             assert pts[start + i] == pytest.approx(liquid + step * (1 - math.exp(-i * dt / 2.0)), abs=1e-9)
         k = next(i for i in range(start, start + 500) if pts[i] >= liquid + 0.25 * step)
         assert k - start == 58                                                     # 25 % at 2 ln(4/3) = 0.575 s
     # air -> liquid drops: exact tau = 23 ms response, from wherever the signal was
-    for start, top in ((600, air), (1900, liquid + step * (1 - math.exp(-5.0 / 2.0)))):   # front 1 cut at 5 s
+    for start, top in ((0, air), (1300, liquid + step * (1 - math.exp(-5.0 / 2.0)))):   # front 1 cut at 5 s
         for i in range(20):
             assert pts[start + i] == pytest.approx(liquid + (top - liquid) * math.exp(-i * dt / 0.023), abs=1e-9)
-    assert pts[1919] == pytest.approx(liquid, abs=1e-3)                              # settled before the hold
-    assert pts[3999] == pytest.approx(air, abs=1e-3)                                 # loops onto the AIR plateau
+    assert pts[1319] == pytest.approx(liquid, abs=1e-3)                              # settled before the hold
+    assert pts[3399] == pytest.approx(air, abs=1e-3)                                 # loops straight into the first drop
 
 
 def test_save_load_roundtrip(tmp_path):

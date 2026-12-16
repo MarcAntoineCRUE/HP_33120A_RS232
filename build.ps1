@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-    Builds the optimized native executable (Nuitka) and the per-user installer (Inno Setup).
+    Builds the optimized native executable (Nuitka), the per-user installer (Inno Setup)
+    and, on request, a per-machine MSI package (WiX).
 
 .DESCRIPTION
     1. Generates build\app.ico
@@ -8,14 +9,18 @@
        no asserts / docstrings / site), standalone folder in build\main.dist
     3. Packs it into dist\HP33120A_Controller_Setup_<version>.exe, which installs into
        %LOCALAPPDATA%\Programs\HP 33120A Controller without administrator rights.
+    4. With -Msi, also builds dist\HP33120A_Controller_<version>.msi (WiX v6, per-machine,
+       installs into Program Files, needs administrator rights; for GPO / Intune / SCCM).
 
 .EXAMPLE
-    .\build.ps1                 # full build
+    .\build.ps1                 # executable + Inno Setup installer
+    .\build.ps1 -Msi            # ... and the MSI
     .\build.ps1 -SkipInstaller  # executable only
     .\build.ps1 -Clean          # delete build\ first (slow, full recompilation)
 #>
 param(
     [switch]$SkipInstaller,
+    [switch]$Msi,
     [switch]$Clean
 )
 $ErrorActionPreference = "Stop"
@@ -83,15 +88,33 @@ $size = (Get-ChildItem build\main.dist -Recurse | Measure-Object Length -Sum).Su
 Write-Host ("Executable: {0}  (folder {1:N1} MB)" -f $exe, $size) -ForegroundColor Green
 
 # ---------------------------------------------------------------- 3. installer
-if ($SkipInstaller) { return }
-$iscc = @(
-    "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
-    "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
-    "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
-) | Where-Object { Test-Path $_ } | Select-Object -First 1
-if (-not $iscc) { throw "Inno Setup 6 not found (winget install JRSoftware.InnoSetup)" }
+if (-not $SkipInstaller) {
+    $iscc = @(
+        "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+        "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+        "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $iscc) { throw "Inno Setup 6 not found (winget install JRSoftware.InnoSetup)" }
 
-& $iscc /Qp "/DAppVersion=$version" "/DDistDir=$PSScriptRoot\build\main.dist" `
-    "/DIconFile=$PSScriptRoot\build\app.ico" "/DOutputDir=$PSScriptRoot\dist" packaging\installer.iss
-if ($LASTEXITCODE) { throw "Inno Setup compilation failed" }
-Write-Host "Installer: dist\HP33120A_Controller_Setup_$version.exe" -ForegroundColor Green
+    & $iscc /Qp "/DAppVersion=$version" "/DDistDir=$PSScriptRoot\build\main.dist" `
+        "/DIconFile=$PSScriptRoot\build\app.ico" "/DOutputDir=$PSScriptRoot\dist" packaging\installer.iss
+    if ($LASTEXITCODE) { throw "Inno Setup compilation failed" }
+    Write-Host "Installer: dist\HP33120A_Controller_Setup_$version.exe" -ForegroundColor Green
+}
+
+# ---------------------------------------------------------------- 4. MSI (WiX)
+if (-not $Msi) { return }
+# WiX is pinned in dotnet-tools.json (restored on first use); needs the .NET SDK.
+if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) { throw ".NET SDK not found (winget install Microsoft.DotNet.SDK.8)" }
+dotnet tool restore | Out-Null
+if ($LASTEXITCODE) { throw "dotnet tool restore failed" }
+$wixVersion = ((dotnet tool run wix --version) -split '\+')[0]
+dotnet tool run wix extension add "WixToolset.UI.wixext/$wixVersion" | Out-Null
+if ($LASTEXITCODE) { throw "Could not add the WiX UI extension" }
+
+$msi = "dist\HP33120A_Controller_$version.msi"
+dotnet tool run wix build packaging\installer.wxs -arch x64 -ext WixToolset.UI.wixext `
+    -d "AppVersion=$numericVersion" -d "IconFile=$PSScriptRoot\build\app.ico" `
+    -bindpath "Dist=$PSScriptRoot\build\main.dist" -pdbtype none -o $msi
+if ($LASTEXITCODE) { throw "WiX build failed" }
+Write-Host ("MSI: {0}  ({1:N1} MB)" -f $msi, ((Get-Item $msi).Length / 1MB)) -ForegroundColor Green

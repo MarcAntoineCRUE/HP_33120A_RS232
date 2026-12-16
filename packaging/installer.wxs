@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  WiX v6 source of the MSI package (per-machine, for managed deployment).
+  Built by build.ps1 -Msi, which passes AppVersion, IconFile and the "Dist" bind path:
+    wix build -arch x64 -d AppVersion=0.1.0 -d IconFile=build\app.ico -bindpath Dist=build\main.dist ...
+
+  Silent install:   msiexec /i HP33120A_Controller_0.1.0.msi /qn
+  Silent uninstall: msiexec /x HP33120A_Controller_0.1.0.msi /qn
+  Custom folder:    msiexec /i ... INSTALLFOLDER="D:\Tools\HP33120A" /qn
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <Package Name="HP 33120A Controller"
+           Manufacturer="HP 33120A Controller"
+           Version="$(AppVersion)"
+           UpgradeCode="B2D1A8E4-5C3F-4E7A-9A61-33120A0C0DE2"
+           Scope="perMachine"
+           Compressed="yes">
+
+    <SummaryInformation Description="HP 33120A function generator controller" />
+
+    <!-- Newer version replaces the older one; downgrades are refused. -->
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="AppIcon" SourceFile="$(IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+
+    <!-- Windows 10 or later -->
+    <Launch Condition="Installed OR VersionNT &gt;= 1000"
+            Message="[ProductName] requires Windows 10 or later." />
+
+    <!-- Install folder dialog only (no license page). -->
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <UI>
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg"
+               Order="2" Condition="NOT Installed" />
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg"
+               Order="2" />
+    </UI>
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="HP 33120A Controller">
+        <!-- The whole Nuitka standalone folder, harvested at build time. -->
+        <Files Include="!(bindpath.Dist)\**" />
+      </Directory>
+    </StandardDirectory>
+
+    <!-- Start menu shortcut (all users) -->
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="*">
+        <Shortcut Id="StartMenuShortcutLnk" Name="HP 33120A Controller"
+                  Target="[INSTALLFOLDER]HP33120A.exe" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKLM" Key="Software\HP33120A-Controller" Name="StartMenuShortcut"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+  </Package>
+</Wix>

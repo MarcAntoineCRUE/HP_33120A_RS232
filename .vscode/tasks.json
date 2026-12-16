@@ -12,6 +12,16 @@
       "problemMatcher": []
     },
     {
+      "label": "Build: installer + MSI (Nuitka + Inno Setup + WiX)",
+      "detail": "Also creates dist/HP33120A_Controller_<version>.msi (per-machine, for IT deployment)",
+      "type": "shell",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\build.ps1", "-Msi"],
+      "group": "build",
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true },
+      "problemMatcher": []
+    },
+    {
       "label": "Build: executable only (no installer)",
       "type": "shell",
       "command": "powershell",
